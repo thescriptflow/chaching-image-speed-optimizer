@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import sharp, { type Metadata, type OutputInfo } from "sharp";
 import { QUALITY_MAX, QUALITY_MIN } from "../lib/constants";
 
 export type SkipReason =
@@ -70,7 +70,7 @@ export async function optimizeToWebp(
   const minDimension = options.minDimension ?? DEFAULTS.minDimension;
   const minSavings = options.minSavingsRatio ?? DEFAULTS.minSavingsRatio;
 
-  let meta: sharp.Metadata;
+  let meta: Metadata;
   try {
     meta = await sharp(input, { failOn: "error" }).metadata();
   } catch {
@@ -110,7 +110,7 @@ export async function optimizeToWebp(
   }
 
   let data: Buffer;
-  let info: sharp.OutputInfo;
+  let info: OutputInfo;
   try {
     const out = await pipeline
       .webp(

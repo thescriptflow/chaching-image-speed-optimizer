@@ -237,3 +237,27 @@ export function parseBulkImagesJsonl(jsonl: string): ProductImage[] {
   }
   return images;
 }
+
+/** Fetch the images of specific products by id (for the Optimize page). */
+export async function getProductImages(
+  admin: AdminClient,
+  productIds: string[],
+): Promise<ProductImage[]> {
+  if (productIds.length === 0) return [];
+  const data = await gql<{ nodes: Array<ProductNode | null> }>(
+    admin,
+    `query ProductsByIds($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        ... on Product {
+          id
+          title
+          vendor
+          productType
+          media(first: 50) { nodes { ${MEDIA_FIELDS} } }
+        }
+      }
+    }`,
+    { ids: productIds },
+  );
+  return data.nodes.flatMap((n) => (n && n.id ? toProductImages(n) : []));
+}
