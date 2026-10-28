@@ -39,7 +39,7 @@ export class FakeMediaGateway implements MediaGateway {
   async waitUntilReady(id: string): Promise<ReadyFile> {
     this.step("ready");
     const f = this.files.get(id)!;
-    return { id, url: `https://cdn/${f.filename}`, width: 100, height: 100, fileSize: f.size, ...this.readyOverride };
+    return { id, url: `https://cdn/${f.filename}`, width: null, height: null, fileSize: f.size, ...this.readyOverride };
   }
   async attachToProduct(id: string) {
     this.step("attach");

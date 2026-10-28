@@ -57,6 +57,7 @@ describe("swapProductMedia", () => {
 
   it("verify step rejects mismatching dimensions", async () => {
     const gw = setup();
+    gw.readyOverride = { width: 100, height: 100 };
     await expect(swapProductMedia(gw, { ...args, expectedWidth: 999 })).rejects.toThrow(/width/);
     expect(gw.productMedia).toEqual([OTHER, OLD]);
   });
