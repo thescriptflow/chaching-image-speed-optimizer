@@ -1,6 +1,6 @@
 # This file stores configurations for your Shopify app.
 name = "ChaChing Image & Speed Optimizer"
-client_id = "a1a65debd80d1619af3d7a2008f1fdce"
+client_id = "f9d4e1e38f6d41502fd4a0bdce276ac7"
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
