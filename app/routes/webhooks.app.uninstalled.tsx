@@ -1,17 +1,18 @@
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
+import { getBackupDriver } from "../services/backup/index.server";
+import { eraseShopData } from "../services/shop-data.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { shop, session, topic } = await authenticate.webhook(request);
+  // Verifies the HMAC signature; responds 401 when it is invalid.
+  const { shop, topic } = await authenticate.webhook(request);
 
   console.log(`Received ${topic} webhook for ${shop}`);
 
-  // Webhook requests can trigger multiple times and after an app has already been uninstalled.
-  // If this webhook already ran, the session may have been deleted previously.
-  if (session) {
-    await db.session.deleteMany({ where: { shop } });
-  }
+  // Webhooks can be delivered more than once and after the data is gone; the
+  // cleanup is idempotent. Backups are removed together with the shop's data.
+  await eraseShopData(db, getBackupDriver(), shop);
 
   return new Response();
 };
