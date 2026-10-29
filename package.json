@@ -1,7 +1,7 @@
 {
   "name": "chaching-webp-image-optimizer",
-  "displayName": "ChaChing Image & Speed Optimizer",
-  "description": "ChaChing Image & Speed Optimizer: Shopify app for bulk image compression, WebP conversion, and alt text/filename SEO.",
+  "displayName": "ChaChing Image Speed Optimizer",
+  "description": "ChaChing Image Speed Optimizer: Shopify app for bulk image compression, WebP conversion, and alt text/filename SEO.",
   "version": "0.1.0",
   "private": true,
   "scripts": {

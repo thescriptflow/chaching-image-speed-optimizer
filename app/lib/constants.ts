@@ -1,7 +1,7 @@
 /** Shared constants. Safe to import from both server and client code. */
 
 export const BRAND = {
-  name: "ChaChing Image & Speed Optimizer",
+  name: "ChaChing Image Speed Optimizer",
   teal: "#0F766E",
   lime: "#A3E635",
   ink: "#0B1F33",

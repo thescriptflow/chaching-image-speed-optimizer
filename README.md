@@ -1,4 +1,4 @@
-# ChaChing Image & Speed Optimizer
+# ChaChing Image Speed Optimizer
 
 A public Shopify app for bulk image compression, JPG/PNG → WebP conversion, and image SEO (alt text + filename templates), with safe backups and one-click restore.
 
