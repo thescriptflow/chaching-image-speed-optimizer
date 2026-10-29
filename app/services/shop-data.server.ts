@@ -10,6 +10,7 @@ export interface ShopDataDb {
   imageRecord: DeleteMany;
   job: DeleteMany;
   creditLedger: DeleteMany;
+  purchase: DeleteMany;
   shopSettings: DeleteMany;
   session: DeleteMany;
 }
@@ -22,6 +23,7 @@ export async function eraseShopData(
   db: ShopDataDb,
   driver: BackupDriver,
   shop: string,
+  options: { keepBilling?: boolean } = {},
 ): Promise<void> {
   // Storage first: if it throws, the webhook is retried and the DB rows (which
   // reference the keys) are still there.
@@ -29,7 +31,12 @@ export async function eraseShopData(
   await db.backup.deleteMany({ where: { shop } });
   await db.imageRecord.deleteMany({ where: { shop } });
   await db.job.deleteMany({ where: { shop } });
-  await db.creditLedger.deleteMany({ where: { shop } });
+  // On uninstall we keep the credit ledger and purchases so paid credits
+  // survive a reinstall; shop/redact (48h after uninstall) erases them.
+  if (!options.keepBilling) {
+    await db.creditLedger.deleteMany({ where: { shop } });
+    await db.purchase.deleteMany({ where: { shop } });
+  }
   await db.shopSettings.deleteMany({ where: { shop } });
   await db.session.deleteMany({ where: { shop } });
 }

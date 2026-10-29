@@ -244,7 +244,8 @@ export default function Optimize() {
           </s-stack>
           {data.credits < 1 && (
             <s-banner tone="warning" heading="Out of credits">
-              <s-paragraph>You have no credits left, so new optimizations are paused.</s-paragraph>
+              <s-paragraph>You have no credits left, so new optimizations are paused. Free credits top up to 100 at the start of each month.</s-paragraph>
+              <s-button slot="secondary-actions" href="/app/plans">Buy credits</s-button>
             </s-banner>
           )}
 

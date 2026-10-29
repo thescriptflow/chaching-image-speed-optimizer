@@ -2,12 +2,14 @@ import type { PrismaClient } from "@prisma/client";
 import prismaDefault from "../db.server";
 import { classifyScannedImage } from "../lib/classify";
 import {
+  CREDIT_POOL,
   CREDIT_REASON,
   DEFAULT_SETTINGS,
   FREE_TIER_CREDITS,
   IMAGE_STATUS,
   JOB_STATUS,
 } from "../lib/constants";
+import { monthKey } from "../lib/plans";
 import type { SettingsInput } from "../lib/settings";
 import { filenameFromUrl } from "../lib/templates";
 import type { ImagePatch, ImageRow, OptimizerStore } from "./optimizer.server";
@@ -22,7 +24,7 @@ export async function getSettings(shop: string, db: Db = prismaDefault) {
   return db.$transaction(async (tx) => {
     const created = await tx.shopSettings.upsert({
       where: { shop },
-      create: { shop, ...DEFAULT_SETTINGS },
+      create: { shop, ...DEFAULT_SETTINGS, freePeriod: monthKey(new Date()) },
       update: {},
     });
     const grants = await tx.creditLedger.count({
@@ -42,9 +44,81 @@ export async function saveSettings(shop: string, input: SettingsInput, db: Db = 
   return db.shopSettings.update({ where: { shop }, data: input });
 }
 
-export async function getCreditBalance(shop: string, db: Db = prismaDefault): Promise<number> {
-  const sum = await db.creditLedger.aggregate({ where: { shop }, _sum: { delta: true } });
+function isUniqueViolation(err: unknown) {
+  return (err as { code?: string })?.code === "P2002";
+}
+
+async function poolBalance(shop: string, pool: string, db: Db) {
+  const sum = await db.creditLedger.aggregate({ where: { shop, pool }, _sum: { delta: true } });
   return sum._sum.delta ?? 0;
+}
+
+/**
+ * Top the free pool back up to FREE_TIER_CREDITS once per UTC month.
+ * Idempotent: the ledger refKey free:<shop>:<YYYY-MM> is unique.
+ */
+export async function ensureMonthlyFreeCredits(shop: string, db: Db = prismaDefault, now = new Date()) {
+  const settings = await getSettings(shop, db);
+  const period = monthKey(now);
+  if (settings.freePeriod === period) return;
+  const free = await poolBalance(shop, CREDIT_POOL.FREE, db);
+  const topUp = Math.max(0, FREE_TIER_CREDITS - free);
+  if (topUp > 0) {
+    try {
+      await db.creditLedger.create({
+        data: { shop, delta: topUp, reason: CREDIT_REASON.FREE_MONTHLY_TOPUP, pool: CREDIT_POOL.FREE, refKey: `free:${shop}:${period}` },
+      });
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+    }
+  }
+  await db.shopSettings.update({ where: { shop }, data: { freePeriod: period } });
+}
+
+export async function getCreditPools(shop: string, db: Db = prismaDefault, now = new Date()) {
+  await ensureMonthlyFreeCredits(shop, db, now);
+  const [free, paid] = await Promise.all([
+    poolBalance(shop, CREDIT_POOL.FREE, db),
+    poolBalance(shop, CREDIT_POOL.PAID, db),
+  ]);
+  return { free: Math.max(0, free), paid: Math.max(0, paid), total: free + paid };
+}
+
+export async function getCreditBalance(shop: string, db: Db = prismaDefault, now = new Date()): Promise<number> {
+  return (await getCreditPools(shop, db, now)).total;
+}
+
+/** Spend one credit, free pool first. */
+export async function spendOneCredit(shop: string, imageId: string | null, jobId: string | null, db: Db = prismaDefault) {
+  const free = await poolBalance(shop, CREDIT_POOL.FREE, db);
+  await db.creditLedger.create({
+    data: {
+      shop, imageId, jobId, delta: -1, reason: CREDIT_REASON.OPTIMIZE,
+      pool: free > 0 ? CREDIT_POOL.FREE : CREDIT_POOL.PAID,
+    },
+  });
+}
+
+/**
+ * Add purchased credits for a charge exactly once. Returns true if credits
+ * were added now, false if this charge was already credited.
+ */
+export async function grantPurchasedCredits(
+  args: { shop: string; chargeId: string; credits: number },
+  db: Db = prismaDefault,
+): Promise<boolean> {
+  try {
+    await db.creditLedger.create({
+      data: {
+        shop: args.shop, delta: args.credits, reason: CREDIT_REASON.PURCHASE,
+        pool: CREDIT_POOL.PAID, refKey: `purchase:${args.chargeId}`,
+      },
+    });
+    return true;
+  } catch (err) {
+    if (isUniqueViolation(err)) return false;
+    throw err;
+  }
 }
 
 /**
@@ -171,9 +245,7 @@ export function createPrismaOptimizerStore(db: Db = prismaDefault): OptimizerSto
     },
     getCreditBalance: (shop) => getCreditBalance(shop, db),
     async spendCredit(shop, imageId, jobId) {
-      await db.creditLedger.create({
-        data: { shop, imageId, jobId: jobId ?? null, delta: -1, reason: CREDIT_REASON.OPTIMIZE },
-      });
+      await spendOneCredit(shop, imageId, jobId ?? null, db);
     },
     async refundCredit(shop, imageId, jobId) {
       await db.creditLedger.create({

@@ -75,6 +75,13 @@ export default function Dashboard() {
         </s-banner>
       )}
 
+      {data.credits < 1 && (
+        <s-banner tone="warning" heading="You're out of credits">
+          <s-paragraph>Optimization and auto-optimize are paused until you add credits. Free credits top up to 100 at the start of each month.</s-paragraph>
+          <s-button slot="secondary-actions" href="/app/plans">See plans</s-button>
+        </s-banner>
+      )}
+
       <s-section heading="Overview">
         <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
           <s-box padding="base" borderWidth="base" borderRadius="base">

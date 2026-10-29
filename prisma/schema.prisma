@@ -62,6 +62,8 @@ model ShopSettings {
   minBytes         Int      @default(10240)
   /// Longest side cap in pixels; 0 disables resizing.
   maxDimension     Int      @default(0)
+  /// Month (YYYY-MM, UTC) the free credits were last topped up to the monthly allowance.
+  freePeriod       String   @default("")
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
@@ -133,6 +135,10 @@ model CreditLedger {
   delta     Int
   /// free_tier_grant | optimize | refund | purchase
   reason    String
+  /// free | paid. Usage draws from free first; purchased credits never expire.
+  pool      String   @default("free")
+  /// Idempotency key (e.g. purchase:<chargeGid>, free:<shop>:<YYYY-MM>).
+  refKey    String?  @unique
   jobId     String?
   imageId   String?
   createdAt DateTime @default(now())
@@ -159,4 +165,23 @@ model Backup {
 
   @@index([shop])
   @@index([imageId])
+}
+
+/// One-time credit pack purchase (appPurchaseOneTimeCreate).
+model Purchase {
+  id          String    @id @default(cuid())
+  shop        String
+  /// AppPurchaseOneTime GID.
+  chargeId    String    @unique
+  plan        String
+  credits     Int
+  /// USD
+  price       Float
+  /// PENDING | ACTIVE | DECLINED | EXPIRED
+  status      String    @default("PENDING")
+  test        Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  activatedAt DateTime?
+
+  @@index([shop, createdAt])
 }

@@ -37,9 +37,12 @@ export const CREDIT_REASON = {
   OPTIMIZE: "optimize",
   REFUND: "refund",
   PURCHASE: "purchase",
+  FREE_MONTHLY_TOPUP: "free_monthly_topup",
 } as const;
 
-/** Credits every shop receives on first use (free tier). */
+export const CREDIT_POOL = { FREE: "free", PAID: "paid" } as const;
+
+/** Credits every shop receives on first use and is topped back up to each month (free tier). */
 export const FREE_TIER_CREDITS = 100;
 
 export const DEFAULT_SETTINGS = {

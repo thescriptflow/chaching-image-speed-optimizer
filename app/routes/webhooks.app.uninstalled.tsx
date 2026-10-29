@@ -12,7 +12,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   // Webhooks can be delivered more than once and after the data is gone; the
   // cleanup is idempotent. Backups are removed together with the shop's data.
-  await eraseShopData(db, getBackupDriver(), shop);
+  await eraseShopData(db, getBackupDriver(), shop, { keepBilling: true });
 
   return new Response();
 };

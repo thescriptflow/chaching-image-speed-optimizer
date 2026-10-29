@@ -12,7 +12,7 @@ describe("eraseShopData", () => {
     });
     const db: ShopDataDb = {
       backup: table("backup"), imageRecord: table("imageRecord"), job: table("job"),
-      creditLedger: table("creditLedger"), shopSettings: table("shopSettings"), session: table("session"),
+      creditLedger: table("creditLedger"), purchase: table("purchase"), shopSettings: table("shopSettings"), session: table("session"),
     };
     const driver = {
       name: "m", put: async () => undefined, get: async () => null, exists: async () => false, delete: async () => undefined,
@@ -22,7 +22,7 @@ describe("eraseShopData", () => {
     expect(calls).toEqual([
       "storage:a.myshopify.com/",
       "backup:a.myshopify.com", "imageRecord:a.myshopify.com", "job:a.myshopify.com",
-      "creditLedger:a.myshopify.com", "shopSettings:a.myshopify.com", "session:a.myshopify.com",
+      "creditLedger:a.myshopify.com", "purchase:a.myshopify.com", "shopSettings:a.myshopify.com", "session:a.myshopify.com",
     ]);
   });
 });
