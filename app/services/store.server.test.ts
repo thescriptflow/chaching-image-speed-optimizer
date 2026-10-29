@@ -103,6 +103,19 @@ describe("store (sqlite)", () => {
     expect(await store.getLatestBackup(rec.id)).toBeNull();
   });
 
+  it("user sequence: optimize A, restore A, optimize B -> 98 credits, 2 lifetime", async () => {
+    const store = createPrismaOptimizerStore(db);
+    const before = await store.getCreditBalance(SHOP);
+    const lifetimeBefore = (await getDashboardStats(SHOP, db)).lifetimeOptimized;
+    const [a, b] = await db.imageRecord.findMany({ where: { shop: SHOP }, take: 2 });
+    await store.spendCredit(SHOP, a.id, null); // optimize A
+    // restore A: no ledger entry
+    await store.spendCredit(SHOP, b.id, null); // optimize B
+    expect(await store.getCreditBalance(SHOP)).toBe(before - 2);
+    const stats = await getDashboardStats(SHOP, db);
+    expect(stats.lifetimeOptimized).toBe(lifetimeBefore + 2);
+  });
+
   it("erases only the target shop's data", async () => {
     await getSettings("other.myshopify.com", db);
     await db.session.create({ data: { id: "s1", shop: SHOP, state: "x", accessToken: "t" } });

@@ -154,7 +154,7 @@ describe("optimizeImage", () => {
 });
 
 describe("restoreImage", () => {
-  it("re-uploads the verified backup, restores filename/alt and refunds the credit", async () => {
+  it("re-uploads the verified backup, restores filename/alt and does NOT refund the credit", async () => {
     const { store, media, deps } = setup();
     const opt = await optimizeImage(deps, image, settings, product);
     if (opt.status !== "optimized") throw new Error("setup failed");
@@ -168,7 +168,20 @@ describe("restoreImage", () => {
     expect(media.productMedia).not.toContain(opt.newMediaId);
     expect(store.last().status).toBe("restored");
     expect(store.backups[0].restored).toBe(true);
-    expect(store.ledger).toEqual(["spend", "refund"]);
+    expect(store.ledger).toEqual(["spend"]);
+  });
+
+  it("optimize -> restore -> re-optimize charges a credit each time", async () => {
+    const { store, deps } = setup();
+    const startCredits = store.credits;
+    const a = await optimizeImage(deps, image, settings, product);
+    if (a.status !== "optimized") throw new Error("setup failed");
+    const r = await restoreImage(deps, { ...image, mediaId: a.newMediaId, originalMediaId: OLD });
+    if (r.status !== "restored") throw new Error("restore failed");
+    const again = await optimizeImage(deps, { ...image, mediaId: r.newMediaId, originalMediaId: OLD, status: "restored" } as typeof image, settings, product);
+    expect(again.status).toBe("optimized");
+    expect(store.ledger).toEqual(["spend", "spend"]);
+    expect(store.credits).toBe(startCredits - 2);
   });
 
   it("fails cleanly when no backup exists", async () => {

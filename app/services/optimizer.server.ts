@@ -265,7 +265,7 @@ export async function restoreImage(
       optimizedBytes: null,
     });
     await store.markBackupRestored(backup.id);
-    await store.refundCredit(image.shop, image.id, options.jobId);
+    // Restoring never refunds: the credit paid for a completed optimization.
     return { status: "restored", newMediaId: swap.newMediaId, warnings: swap.warnings };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);

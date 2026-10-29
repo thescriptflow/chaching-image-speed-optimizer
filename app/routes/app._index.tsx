@@ -82,8 +82,9 @@ export default function Dashboard() {
             <s-heading>{data.scanned}</s-heading>
           </s-box>
           <s-box padding="base" borderWidth="base" borderRadius="base">
-            <s-text color="subdued">Images optimized</s-text>
-            <s-heading>{data.optimized}</s-heading>
+            <s-text color="subdued">Optimizations (all time)</s-text>
+            <s-heading>{data.lifetimeOptimized}</s-heading>
+            <s-text color="subdued">{data.optimized} currently optimized</s-text>
           </s-box>
           <s-box padding="base" borderWidth="base" borderRadius="base">
             <s-text color="subdued">Space saved</s-text>

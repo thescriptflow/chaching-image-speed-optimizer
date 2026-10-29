@@ -184,7 +184,7 @@ export function createPrismaOptimizerStore(db: Db = prismaDefault): OptimizerSto
 }
 
 export async function getDashboardStats(shop: string, db: Db = prismaDefault) {
-  const [grouped, optimizedSums, credits, activeJob, recentJobs] = await Promise.all([
+  const [grouped, optimizedSums, credits, activeJob, recentJobs, lifetimeOptimized] = await Promise.all([
     db.imageRecord.groupBy({ by: ["status"], where: { shop }, _count: { _all: true } }),
     db.imageRecord.aggregate({
       where: { shop, status: IMAGE_STATUS.OPTIMIZED },
@@ -196,6 +196,8 @@ export async function getDashboardStats(shop: string, db: Db = prismaDefault) {
       orderBy: { createdAt: "desc" },
     }),
     db.job.findMany({ where: { shop }, orderBy: { createdAt: "desc" }, take: 5 }),
+    // Lifetime successful optimizations = OPTIMIZE debits in the ledger (restores never remove them).
+    db.creditLedger.count({ where: { shop, reason: CREDIT_REASON.OPTIMIZE } }),
   ]);
   const counts: Record<string, number> = {};
   let scanned = 0;
@@ -209,6 +211,7 @@ export async function getDashboardStats(shop: string, db: Db = prismaDefault) {
     scanned,
     counts,
     optimized: counts[IMAGE_STATUS.OPTIMIZED] ?? 0,
+    lifetimeOptimized,
     bytesSaved: Math.max(0, originalBytes - optimizedBytes),
     originalBytes,
     credits,
