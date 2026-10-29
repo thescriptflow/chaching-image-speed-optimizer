@@ -6,7 +6,7 @@ import {
   type JobType,
   TEST_MODE_PRODUCT_LIMIT,
 } from "../lib/constants";
-import { decideAutoOptimize } from "../lib/auto-optimize";
+import { planAutoOptimize } from "../lib/auto-optimize-runner";
 import { previewTemplates } from "../lib/templates";
 import { unauthenticated } from "../shopify.server";
 import { getBackupDriver } from "./backup/index.server";
@@ -20,7 +20,7 @@ import {
 } from "./optimizer.server";
 import type { AdminClient } from "./shopify/graphql";
 import { GraphqlMediaGateway } from "./shopify/media-gateway.server";
-import { getProductImages, type ProductImage } from "./shopify/products.server";
+import { getProductImages, getProductImagesWithPending, type ProductImage } from "./shopify/products.server";
 import {
   createPrismaOptimizerStore,
   failStaleJobs,
@@ -163,32 +163,39 @@ export async function startRestoreJob(args: { shop: string; imageIds: string[] }
 
 /**
  * Webhook entry point: optimize new images on one product if the shop has
- * auto-optimize on. Safe to call repeatedly (see decideAutoOptimize).
+ * auto-optimize on. Waits for running jobs and for media processing, and is
+ * safe to call repeatedly (see planAutoOptimize / decideAutoOptimize).
  */
 export async function startAutoOptimizeJob(args: { shop: string; admin: AdminClient; productId: string }) {
   const { shop, admin, productId } = args;
-  const settings = await getSettings(shop);
-  if (!settings.autoOptimize) return null;
-  await failStaleJobs(shop);
-  const activeJob = !!(await db.job.findFirst({
-    where: { shop, status: { in: [JOB_STATUS.QUEUED, JOB_STATUS.RUNNING] } },
-  }));
-  if (activeJob) return null; // our own media swaps fire update webhooks; never stack jobs
-  const images = await getProductImages(admin, [productId]);
-  const rows = await upsertScannedImages(shop, images, settings.minBytes);
-  const current = await db.imageRecord.findMany({
-    where: { shop, id: { in: rows.map((r) => r.id) } },
-    select: { id: true, status: true },
-  });
-  const decision = decideAutoOptimize({
-    enabled: settings.autoOptimize,
-    activeJob,
-    credits: await getCreditBalance(shop),
-    rows: current,
+  const log = (m: string) => console.info(`[auto-optimize] ${shop} ${productId}: ${m}`);
+  let images: ProductImage[] = [];
+  let rows: ImageRow[] = [];
+  const decision = await planAutoOptimize(`${shop}|${productId}`, {
+    isEnabled: async () => (await getSettings(shop)).autoOptimize,
+    hasActiveJob: async () => {
+      await failStaleJobs(shop);
+      return !!(await db.job.findFirst({ where: { shop, status: { in: [JOB_STATUS.QUEUED, JOB_STATUS.RUNNING] } } }));
+    },
+    credits: () => getCreditBalance(shop),
+    snapshot: async () => {
+      const settings = await getSettings(shop);
+      const { images: ready, totalImages } = await getProductImagesWithPending(admin, productId);
+      images = ready;
+      rows = await upsertScannedImages(shop, ready, settings.minBytes);
+      const current = await db.imageRecord.findMany({
+        where: { shop, id: { in: rows.map((r) => r.id) } },
+        select: { id: true, status: true },
+      });
+      return { totalImages, rows: current };
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    log,
   });
   if (decision.action === "noop") return null;
   const params = JSON.stringify({ productIds: [productId], source: "webhook" });
   if (decision.action === "no-credits") {
+    log("out of credits; recording a skipped Auto-optimize job");
     return db.job.create({
       data: {
         shop, type: JOB_TYPE.AUTO_OPTIMIZE, total: decision.imageIds.length, skipped: decision.imageIds.length,
@@ -197,13 +204,14 @@ export async function startAutoOptimizeJob(args: { shop: string; admin: AdminCli
       },
     });
   }
+  const settings = await getSettings(shop);
   const ids = new Set(decision.imageIds);
   const items = withProductContext(images, rows.filter((r) => ids.has(r.id)));
-  const options = toOptimizeSettings(settings);
   const job = await db.job.create({
     data: { shop, type: JOB_TYPE.AUTO_OPTIMIZE, total: items.length, params },
   });
-  launch(shop, job.id, JOB_TYPE.AUTO_OPTIMIZE, items, options);
+  log(`started Auto-optimize job ${job.id} for ${items.length} image(s)`);
+  launch(shop, job.id, JOB_TYPE.AUTO_OPTIMIZE, items, toOptimizeSettings(settings));
   return job;
 }
 

@@ -7,6 +7,7 @@ import { parseSettingsForm } from "../lib/settings";
 import { previewTemplates, TEMPLATE_VARIABLES } from "../lib/templates";
 import { authenticate } from "../shopify.server";
 import { getSettings, saveSettings } from "../services/store.server";
+import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -25,10 +26,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const parsed = parseSettingsForm(await request.formData());
   if (!parsed.ok) return { ok: false as const, errors: parsed.errors };
   await saveSettings(session.shop, parsed.value);
+  console.info(`[settings] ${session.shop} saved: autoOptimize=${parsed.value.autoOptimize}`);
+  if (parsed.value.autoOptimize) {
+    await ensureProductWebhooks(admin, session.shop).catch((err) =>
+      console.warn("[auto-optimize] could not ensure product webhooks:", err),
+    );
+  }
   return { ok: true as const, errors: {} as Record<string, string> };
 };
 
@@ -79,6 +86,7 @@ export default function Settings() {
                 onInput={(e) => setQuality(e.currentTarget.value)}
               />
               <s-switch
+              value="on"
                 label="Lossless WebP"
                 name="lossless"
                 details="Larger files, pixel-perfect. Ignores the quality value."
@@ -110,6 +118,7 @@ export default function Settings() {
                 Variables: {TEMPLATE_VARIABLES.map((v) => `{${v}}`).join(", ")}.
               </s-paragraph>
               <s-switch
+              value="on"
                 label="Rewrite alt text when optimizing"
                 name="applyAltText"
                 defaultChecked={s.applyAltText}
@@ -122,6 +131,7 @@ export default function Settings() {
                 onInput={(e) => setAltTemplate(e.currentTarget.value)}
               />
               <s-switch
+              value="on"
                 label="Rename files when optimizing"
                 name="applyFilename"
                 defaultChecked={s.applyFilename}
@@ -146,6 +156,7 @@ export default function Settings() {
 
           <s-section heading="Automation">
             <s-switch
+              value="on"
               label="Auto-optimize new images"
               name="autoOptimize"
               details="When a product is created or updated, its new images are compressed to WebP automatically (1 credit each, backed up first, using your templates)."

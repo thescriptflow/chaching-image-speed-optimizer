@@ -261,3 +261,29 @@ export async function getProductImages(
   );
   return data.nodes.flatMap((n) => (n && n.id ? toProductImages(n) : []));
 }
+
+/** One product's READY images plus the count of all image media (incl. still processing). */
+export async function getProductImagesWithPending(
+  admin: AdminClient,
+  productId: string,
+): Promise<{ images: ProductImage[]; totalImages: number }> {
+  const data = await gql<{ product: ProductNode | null }>(
+    admin,
+    `query ProductMedia($id: ID!) {
+      product(id: $id) {
+        id
+        title
+        vendor
+        productType
+        media(first: 50) { nodes { ${MEDIA_FIELDS} } }
+      }
+    }`,
+    { id: productId },
+  );
+  const product = data.product;
+  if (!product) return { images: [], totalImages: 0 };
+  const totalImages = (product.media?.nodes ?? []).filter(
+    (m) => m.id?.includes("/MediaImage/") && m.status !== "FAILED",
+  ).length;
+  return { images: toProductImages(product), totalImages };
+}

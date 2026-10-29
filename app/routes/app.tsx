@@ -4,9 +4,16 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
+import { getSettings } from "../services/store.server";
+import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
+  try {
+    if ((await getSettings(session.shop)).autoOptimize) await ensureProductWebhooks(admin, session.shop);
+  } catch (err) {
+    console.warn("[auto-optimize] could not ensure product webhooks:", err);
+  }
 
   // eslint-disable-next-line no-undef
   return { apiKey: process.env.SHOPIFY_API_KEY || "" };
