@@ -7,6 +7,9 @@ import { parseSettingsForm } from "../lib/settings";
 import { previewTemplates, TEMPLATE_VARIABLES } from "../lib/templates";
 import { authenticate } from "../shopify.server";
 import { getSettings, saveSettings } from "../services/store.server";
+import { envPsiKey } from "../services/speed-report.server";
+import { maskKey, PSI_KEY_URL } from "../lib/pagespeed";
+import db from "../db.server";
 import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -22,12 +25,25 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     filenameTemplate: s.filenameTemplate,
     minBytes: s.minBytes,
     maxDimension: s.maxDimension,
+    psiKeyMasked: s.pagespeedApiKey ? maskKey(s.pagespeedApiKey) : "",
+    psiEnvKey: !!envPsiKey(),
   };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
   const form = await request.formData();
+  if (form.get("intent") === "psiKey") {
+    const key = String(form.get("pagespeedApiKey") ?? "").trim();
+    const clear = form.get("clear") === "1";
+    if (!clear && !/^[A-Za-z0-9_-]{20,60}$/.test(key)) {
+      return { ok: false as const, psi: true as const, errors: { pagespeedApiKey: "That doesn't look like a Google API key (it usually starts with AIza and is 39 characters)." } as Record<string, string> };
+    }
+    await getSettings(session.shop);
+    await db.shopSettings.update({ where: { shop: session.shop }, data: { pagespeedApiKey: clear ? "" : key, pagespeedLimitedAt: null } });
+    console.log(`[settings] ${session.shop} PageSpeed key ${clear ? "removed" : "saved"}`);
+    return { ok: true as const, psi: true as const, errors: {} as Record<string, string> };
+  }
   console.log(`[settings] save request from ${session.shop}: fields=${[...form.keys()].join(",")} autoOptimize=${form.get("autoOptimize")}`);
   const parsed = parseSettingsForm(form);
   if (!parsed.ok) console.log(`[settings] validation failed: ${JSON.stringify(parsed.errors)}`);
@@ -44,7 +60,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export default function Settings() {
   const s = useLoaderData<typeof loader>();
-  const result = useActionData<typeof action>();
+  const actionData = useActionData<typeof action>();
+  const psiResult = actionData && "psi" in actionData ? actionData : undefined;
+  const result = actionData && !("psi" in actionData) ? actionData : undefined;
   const navigation = useNavigation();
   const saving = navigation.state === "submitting";
   const errors = result?.errors ?? {};
@@ -172,6 +190,44 @@ export default function Settings() {
           </s-button>
         </s-stack>
       </Form>
+
+      <s-section heading="PageSpeed API key (for the Speed report)">
+        <Form method="post">
+          <input type="hidden" name="intent" value="psiKey" />
+          <s-stack direction="block" gap="base">
+            <s-paragraph>
+              Google limits speed tests made without a key. Get a free key on{" "}
+              <s-link href={PSI_KEY_URL} target="_blank">Google's PageSpeed Insights "Get started" page</s-link> (click
+              {" "}<s-text type="strong">Get a Key</s-text>), then paste it here. Stored for this store only.
+            </s-paragraph>
+            <s-text color="subdued">
+              {s.psiKeyMasked
+                ? `Current key: ${s.psiKeyMasked}`
+                : s.psiEnvKey
+                  ? "Using the app's built-in key. Paste your own to override it."
+                  : "No key set."}
+            </s-text>
+            <s-text-field
+              label="API key"
+              name="pagespeedApiKey"
+              placeholder="AIza..."
+              autocomplete="off"
+              {...(psiResult?.errors?.pagespeedApiKey ? { error: psiResult.errors.pagespeedApiKey } : {})}
+            />
+            {psiResult?.ok && <s-banner tone="success"><s-paragraph>PageSpeed key saved.</s-paragraph></s-banner>}
+            <s-stack direction="inline" gap="base">
+              <s-button type="submit" variant="primary">Save key</s-button>
+            </s-stack>
+          </s-stack>
+        </Form>
+        {s.psiKeyMasked && (
+          <Form method="post">
+            <input type="hidden" name="intent" value="psiKey" />
+            <input type="hidden" name="clear" value="1" />
+            <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
+          </Form>
+        )}
+      </s-section>
     </s-page>
   );
 }

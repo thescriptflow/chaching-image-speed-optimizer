@@ -211,6 +211,11 @@ export class GraphqlMediaGateway implements MediaGateway {
     return this.fileUpdate({ id: fileId, referencesToRemove: [productId] });
   }
 
+  /** Update alt text and/or filename of an existing file (extension must stay the same). */
+  updateMetadata(fileId: string, patch: { alt?: string; filename?: string }) {
+    return this.fileUpdate({ id: fileId, ...patch });
+  }
+
   setAlt(fileId: string, alt: string) {
     return this.fileUpdate({ id: fileId, alt });
   }

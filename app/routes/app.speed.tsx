@@ -6,22 +6,25 @@ import { BrandHeader } from "../components/BrandHeader";
 import { AUDIT_ROW_CAP, estimateSecondsSaved, ISSUE_LABEL, type AuditRow, type AuditSummary, type Issue } from "../lib/audit";
 import { describeError } from "../lib/errors";
 import { formatBytes, percentSaved } from "../lib/format";
-import { scoreTone } from "../lib/pagespeed";
+import { PSI_KEY_URL, scoreTone } from "../lib/pagespeed";
 import { authenticate } from "../shopify.server";
-import { JobStartError, startOptimizeJob } from "../services/jobs.server";
-import { getSpeedReport, startAudit, startSpeedTests } from "../services/speed-report.server";
+import { JobStartError } from "../services/jobs.server";
+import { fixFromReport, getSpeedReport, refreshAuditAfterJobs, startAudit, startSpeedTests, type FixOutcome } from "../services/speed-report.server";
 import { getCreditBalance, getSettings } from "../services/store.server";
 
 /** Shopify's nodes(ids:) accepts up to 250 ids, which bounds one Fix-all run. */
 const FIX_BATCH = 250;
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
+  await refreshAuditAfterJobs(shop, admin).catch((err) => console.error("[speed-report] refresh after jobs failed", err));
   const [report, settings, credits] = await Promise.all([getSpeedReport(shop), getSettings(shop), getCreditBalance(shop)]);
   const a = report.audit;
   return {
     credits,
+    rateLimited: report.rateLimited,
+    keySource: report.keySource,
     templates: { alt: settings.applyAltText, filename: settings.applyFilename },
     audit: a
       ? {
@@ -63,11 +66,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (intent === "fix") {
       const productIds = [...new Set(form.getAll("productId").map(String).filter(Boolean))];
       const batch = productIds.slice(0, FIX_BATCH);
-      await startOptimizeJob({ shop, admin, productIds: batch, testMode: false });
+      const credits = await getCreditBalance(shop);
+      const outcomes = await fixFromReport({ shop, admin, productIds: batch, credits });
       const more = productIds.length - batch.length;
+      const fixed = outcomes.filter((o) => o.tone === "success").length;
+      const anyBad = outcomes.some((o) => o.tone === "critical" || o.tone === "warning");
       return {
-        ok: true,
-        message: `Fix job started for ${batch.length} product(s).${more > 0 ? ` Run Fix all again afterwards for the remaining ${more}.` : ""} Track it on the Dashboard.`,
+        ok: !anyBad || fixed > 0,
+        message:
+          batch.length === 1
+            ? outcomes[0]?.message ?? "Done."
+            : `Fixed ${fixed} of ${batch.length} product(s). Free alt/filename fixes are applied now; WebP conversions run in the background (see Dashboard).${more > 0 ? ` Run Fix all again for the remaining ${more}.` : ""}`,
+        outcomes,
       };
     }
     return { ok: false, message: "Unknown action" };
@@ -109,6 +119,12 @@ export default function SpeedReport() {
   const pct = percentSaved(data.weight.before, data.weight.after);
   const latestPassword = data.tests.find((t) => t.status === "completed")?.passwordProtected;
   const s = data.audit?.summary ?? {};
+  const outcomes: FixOutcome[] = (result && "outcomes" in result ? result.outcomes : undefined) ?? [];
+  const outcomeBy = new Map(outcomes.map((o) => [o.productId, o]));
+  const okTests = data.tests.filter((t) => t.status !== "failed");
+  const failed = data.tests.filter((t) => t.status === "failed");
+  const failedCount = failed.length;
+  const lastError = failed[0]?.error ?? "";
 
   return (
     <s-page heading="Speed & SEO report">
@@ -117,12 +133,34 @@ export default function SpeedReport() {
       {result?.message && (
         <s-banner tone={result.ok ? "success" : "critical"}>
           <s-paragraph>{result.message}</s-paragraph>
+          {outcomes.length > 1 && outcomes.some((o) => o.tone !== "success") && (
+            <s-unordered-list>
+              {outcomes.filter((o) => o.tone !== "success").slice(0, 20).map((o) => (
+                <s-list-item key={o.productId}>{o.title}: {o.message}</s-list-item>
+              ))}
+            </s-unordered-list>
+          )}
         </s-banner>
       )}
 
       {/* ---------------- Page speed ---------------- */}
       <s-section heading="Page speed (Google PageSpeed Insights, mobile)">
         <s-stack direction="block" gap="base">
+          {data.rateLimited && (
+            <s-banner tone="warning" heading="Google limited the speed test">
+              <s-paragraph>
+                {data.keySource === "none"
+                  ? "Google's free shared quota for tests without an API key is used up, so it refused the request. A free personal key fixes this (about 25,000 tests per day)."
+                  : "Google refused the request because the PageSpeed API key's quota is used up. Wait a while, or use another key."}
+              </s-paragraph>
+              <s-ordered-list>
+                <s-list-item>Open <s-link href={PSI_KEY_URL} target="_blank">Google's PageSpeed Insights "Get started" page</s-link> and click <s-text type="strong">Get a Key</s-text> (sign in with a Google account, pick or create a project).</s-list-item>
+                <s-list-item>Copy the key and paste it into <s-link href="/app/settings">Settings &gt; PageSpeed API key</s-link>, then Save.</s-list-item>
+                <s-list-item>Come back here and click Run speed test.</s-list-item>
+              </s-ordered-list>
+              <s-paragraph>Alternative for developers: add a line <s-text type="strong">PAGESPEED_API_KEY=your-key</s-text> to the .env file in the project folder and restart app dev.</s-paragraph>
+            </s-banner>
+          )}
           {latestPassword && (
             <s-banner tone="warning" heading="Your storefront is password protected">
               <s-paragraph>
@@ -156,7 +194,12 @@ export default function SpeedReport() {
               {speedRunning ? "Testing (20 to 40 seconds)..." : "Run speed test"}
             </s-button>
           </Form>
-          {data.tests.length > 0 && (
+          {failedCount > 0 && (
+            <s-text color="subdued">
+              {failedCount} failed run(s) hidden. Last error: {lastError}
+            </s-text>
+          )}
+          {okTests.length > 0 && (
             <s-table>
               <s-table-header-row>
                 <s-table-header>When</s-table-header>
@@ -168,7 +211,7 @@ export default function SpeedReport() {
                 <s-table-header>CLS</s-table-header>
               </s-table-header-row>
               <s-table-body>
-                {data.tests.map((t) => (
+                {okTests.map((t) => (
                   <s-table-row key={t.id}>
                     <s-table-cell>{day(t.createdAt)}</s-table-cell>
                     <s-table-cell>{t.pageType === "home" ? "Homepage" : "Product page"}{t.passwordProtected ? " (password page)" : ""}</s-table-cell>
@@ -234,7 +277,7 @@ export default function SpeedReport() {
                 {fixProductIds.map((id) => (
                   <input key={id} type="hidden" name="productId" value={id} />
                 ))}
-                <s-button type="submit" variant="primary" {...(pending === "fix" ? { loading: true } : {})} {...(data.credits < 1 ? { disabled: true } : {})}>
+                <s-button type="submit" variant="primary" {...(pending === "fix" ? { loading: true } : {})}>
                   Fix all{filter === "all" ? "" : ` (${ISSUE_LABEL[filter]})`}: {fixProductIds.length} product(s)
                 </s-button>
               </Form>
@@ -242,14 +285,14 @@ export default function SpeedReport() {
           </s-stack>
 
           <s-paragraph>
-            Fixing converts images to WebP and compresses them (1 credit per image, original backed up). Alt text and
-            filenames are rewritten only if turned on in <s-link href="/app/settings">Settings</s-link>
-            {" "}(currently: alt text {data.templates.alt ? "on" : "off"}, filenames {data.templates.filename ? "on" : "off"}).
-            Images that are already WebP are not re-processed. You have {data.credits.toLocaleString("en-US")} credits.
+            Fixing does two things. Missing alt text and messy filenames are fixed right away for free, using the templates in
+            {" "}<s-link href="/app/settings">Settings</s-link>. Images that are oversized or not WebP are converted to WebP in the
+            background (1 credit per image, original backed up). Fixed rows disappear from the list. You have{" "}
+            {data.credits.toLocaleString("en-US")} credits.
           </s-paragraph>
           {data.credits < 1 && (
             <s-banner tone="warning" heading="Out of credits">
-              <s-paragraph>Fixing is paused until you add credits.</s-paragraph>
+              <s-paragraph>WebP conversion is paused until you add credits. Alt text and filename fixes still work (free).</s-paragraph>
               <s-button slot="secondary-actions" href="/app/plans">See plans</s-button>
             </s-banner>
           )}
@@ -311,8 +354,13 @@ export default function SpeedReport() {
                           <Form method="post">
                             <input type="hidden" name="intent" value="fix" />
                             <input type="hidden" name="productId" value={r.productId} />
-                            <s-button type="submit" variant="tertiary" {...(data.credits < 1 ? { disabled: true } : {})}>Fix product</s-button>
+                            <s-button type="submit" variant="tertiary" {...(pending === "fix" && nav.formData?.getAll("productId").length === 1 && nav.formData?.get("productId") === r.productId ? { loading: true } : {})}>Fix product</s-button>
                           </Form>
+                          {outcomeBy.get(r.productId) && (
+                            <s-badge tone={outcomeBy.get(r.productId)!.tone === "success" ? "success" : outcomeBy.get(r.productId)!.tone === "info" ? "info" : "critical"}>
+                              {outcomeBy.get(r.productId)!.message}
+                            </s-badge>
+                          )}
                         </s-table-cell>
                       </s-table-row>
                     ))}

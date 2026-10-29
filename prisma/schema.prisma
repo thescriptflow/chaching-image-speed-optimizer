@@ -64,6 +64,10 @@ model ShopSettings {
   maxDimension     Int      @default(0)
   /// Month (YYYY-MM, UTC) the free credits were last topped up to the monthly allowance.
   freePeriod       String   @default("")
+  /// Optional Google PageSpeed Insights API key (overrides PAGESPEED_API_KEY).
+  pagespeedApiKey  String   @default("")
+  /// Last time Google answered 429 for this shop's speed test.
+  pagespeedLimitedAt DateTime?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }

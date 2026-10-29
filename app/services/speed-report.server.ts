@@ -1,10 +1,17 @@
 import db from "../db.server";
-import { collectAudit } from "../lib/audit";
+import { auditImage, AUDIT_ROW_CAP, collectAudit, summarize, type AuditRow } from "../lib/audit";
+import { planFix, type FixImageInput } from "../lib/audit-fix";
+import { IMAGE_STATUS, JOB_STATUS, JOB_TYPE } from "../lib/constants";
+import { startOptimizeJob } from "./jobs.server";
+import { GraphqlMediaGateway } from "./shopify/media-gateway.server";
 import { describeError } from "../lib/errors";
-import { parsePsi, psiRequestUrl } from "../lib/pagespeed";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parsePsi, pickPsiKey, PsiRateLimitError, psiRequestUrl, readDotenvValue, withPsiRetry } from "../lib/pagespeed";
+import { getSettings } from "./store.server";
 import { unauthenticated } from "../shopify.server";
 import { gql, type AdminClient } from "./shopify/graphql";
-import { iterateProductImages } from "./shopify/products.server";
+import { getProductImages, iterateProductImages, type ProductImage } from "./shopify/products.server";
 
 // ---------------------------------------------------------------------------
 // Image audit
@@ -60,16 +67,35 @@ export async function getStorefrontUrls(admin: AdminClient): Promise<{ home: str
   return { home, product: handle ? `${home}/products/${handle}` : null };
 }
 
-export async function runPsi(pageUrl: string, fetchImpl: typeof fetch = fetch, apiKey = process.env.PAGESPEED_API_KEY) {
+let dotenvCache: { key?: string } | null = null;
+/** PAGESPEED_API_KEY from the environment, or from .env in the project folder (dev). */
+export function envPsiKey(): string | undefined {
+  if (process.env.PAGESPEED_API_KEY?.trim()) return process.env.PAGESPEED_API_KEY.trim();
+  if (process.env.NODE_ENV === "production") return undefined;
+  if (!dotenvCache) {
+    try {
+      dotenvCache = { key: readDotenvValue(readFileSync(join(process.cwd(), ".env"), "utf8"), "PAGESPEED_API_KEY") };
+    } catch {
+      dotenvCache = {};
+    }
+  }
+  return dotenvCache.key;
+}
+
+export async function resolvePsiKey(shop: string) {
+  const s = await getSettings(shop);
+  return pickPsiKey(s.pagespeedApiKey, envPsiKey());
+}
+
+export async function runPsi(pageUrl: string, apiKey?: string, fetchImpl: typeof fetch = fetch) {
   const res = await fetchImpl(psiRequestUrl(pageUrl, apiKey), { signal: AbortSignal.timeout(120_000) });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = (body as { error?: { message?: string } } | null)?.error?.message;
-    throw new Error(
-      res.status === 429
-        ? "Google PageSpeed rate limit reached. Try again in a few minutes (or set PAGESPEED_API_KEY)."
-        : `PageSpeed Insights error (HTTP ${res.status})${msg ? `: ${msg}` : ""}`,
-    );
+    if (res.status === 429) throw new PsiRateLimitError();
+    if (res.status === 400 && /api key/i.test(msg ?? "")) throw new Error("Your PageSpeed API key is not valid. Check it in Settings.");
+    if (res.status === 403) throw new Error(`Google refused the PageSpeed API key (HTTP 403)${msg ? `: ${msg}` : ""}. Make sure the PageSpeed Insights API is enabled for it.`);
+    throw new Error(`PageSpeed Insights error (HTTP ${res.status})${msg ? `: ${msg}` : ""}`);
   }
   return parsePsi(body);
 }
@@ -80,28 +106,47 @@ export async function startSpeedTests(shop: string, admin: AdminClient) {
   });
   if (running) return;
   const urls = await getStorefrontUrls(admin);
+  const { key, source } = await resolvePsiKey(shop);
   const targets: Array<{ pageType: string; url: string }> = [{ pageType: "home", url: urls.home }];
   if (urls.product) targets.push({ pageType: "product", url: urls.product });
-  const rows = await Promise.all(targets.map((t) => db.speedTest.create({ data: { shop, ...t } })));
-  for (const row of rows) {
-    void (async () => {
+  const rows = [];
+  for (const t of targets) rows.push(await db.speedTest.create({ data: { shop, ...t } }));
+  console.log(`[speed-report] ${shop} speed test started (key: ${source})`);
+  // Serially: one page at a time, retrying 429s with backoff.
+  void (async () => {
+    let limited = false;
+    for (const row of rows) {
+      if (limited) {
+        await db.speedTest.delete({ where: { id: row.id } }).catch(() => undefined);
+        continue;
+      }
       try {
-        const r = await runPsi(row.url);
+        const r = await withPsiRetry(() => runPsi(row.url, key));
         await db.speedTest.update({ where: { id: row.id }, data: { ...r, status: "completed", finishedAt: new Date() } });
+        await db.shopSettings.update({ where: { shop }, data: { pagespeedLimitedAt: null } }).catch(() => undefined);
         console.log(`[speed-report] ${shop} ${row.pageType} score=${r.score} password=${r.passwordProtected}`);
       } catch (err) {
+        if (err instanceof PsiRateLimitError) {
+          // Don't clutter history with rate-limit rows; remember it for the banner instead.
+          limited = true;
+          console.warn(`[speed-report] ${shop} ${row.pageType} rate limited by Google (key: ${source})`);
+          await db.speedTest.delete({ where: { id: row.id } }).catch(() => undefined);
+          await db.shopSettings.update({ where: { shop }, data: { pagespeedLimitedAt: new Date() } }).catch(() => undefined);
+          continue;
+        }
         console.error(`[speed-report] ${shop} ${row.pageType} speed test failed`, err);
         await db.speedTest
           .update({ where: { id: row.id }, data: { status: "failed", error: describeError(err), finishedAt: new Date() } })
           .catch(() => undefined);
       }
-    })();
-  }
+    }
+  })();
 }
 
 /** Data for the Speed report page and the dashboard card. */
 export async function getSpeedReport(shop: string) {
-  const [audit, tests, optimized] = await Promise.all([
+  await db.speedTest.deleteMany({ where: { shop, status: "failed", error: { contains: "rate limit" } } });
+  const [audit, tests, optimized, settings] = await Promise.all([
     db.auditRun.findFirst({ where: { shop }, orderBy: { createdAt: "desc" } }),
     db.speedTest.findMany({ where: { shop }, orderBy: { createdAt: "desc" }, take: 40 }),
     db.imageRecord.aggregate({
@@ -109,11 +154,17 @@ export async function getSpeedReport(shop: string) {
       _sum: { originalBytes: true, optimizedBytes: true },
       _count: { _all: true },
     }),
+    getSettings(shop),
   ]);
+  const lastOk = tests.find((t) => t.status === "completed");
+  const limitedAt = settings.pagespeedLimitedAt;
+  const rateLimited = !!limitedAt && Date.now() - limitedAt.getTime() < 24 * 3600_000 && (!lastOk || lastOk.createdAt < limitedAt);
   const completedHome = tests.filter((t) => t.pageType === "home" && t.status === "completed" && t.score != null);
   return {
     audit,
     tests,
+    rateLimited,
+    keySource: pickPsiKey(settings.pagespeedApiKey, envPsiKey()).source,
     latestHome: completedHome[0] ?? null,
     firstHome: completedHome.at(-1) ?? null,
     weight: {
@@ -122,4 +173,145 @@ export async function getSpeedReport(shop: string) {
       after: optimized._sum.optimizedBytes ?? 0,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Fix from the report: free alt/filename updates + credit-based conversion
+// ---------------------------------------------------------------------------
+
+export interface FixOutcome {
+  productId: string;
+  title: string;
+  tone: "success" | "info" | "warning" | "critical";
+  message: string;
+}
+
+function toFixInputs(images: ProductImage[]): FixImageInput[] {
+  const counters = new Map<string, number>();
+  return images.map((i) => {
+    const n = (counters.get(i.productId) ?? 0) + 1;
+    counters.set(i.productId, n);
+    return { ...i, index: n };
+  });
+}
+
+/** Re-check the given products and replace their rows in the latest completed audit. */
+export async function reauditProducts(shop: string, admin: AdminClient, productIds: string[]) {
+  const run = await db.auditRun.findFirst({ where: { shop, status: "completed" }, orderBy: { createdAt: "desc" } });
+  if (!run || productIds.length === 0) return;
+  const images = await getProductImages(admin, productIds);
+  const ids = new Set(productIds);
+  const keep = (JSON.parse(run.rows || "[]") as AuditRow[]).filter((r) => !ids.has(r.productId));
+  const fresh = images.map(auditImage).filter((r) => r.issues.length);
+  const rows = [...keep, ...fresh].slice(0, AUDIT_ROW_CAP);
+  await db.auditRun.update({
+    where: { id: run.id },
+    data: { rows: JSON.stringify(rows), summary: JSON.stringify(summarize(rows, run.imageCount)), finishedAt: new Date() },
+  });
+}
+
+/** Products whose optimize jobs finished after the audit: re-audit them so fixed rows disappear. */
+export async function refreshAuditAfterJobs(shop: string, admin: AdminClient) {
+  const run = await db.auditRun.findFirst({ where: { shop, status: "completed" }, orderBy: { createdAt: "desc" } });
+  if (!run?.finishedAt) return;
+  const jobs = await db.job.findMany({
+    where: { shop, type: JOB_TYPE.OPTIMIZE, finishedAt: { gt: run.finishedAt }, status: { notIn: [JOB_STATUS.QUEUED, JOB_STATUS.RUNNING] } },
+    select: { params: true },
+  });
+  if (jobs.length === 0) return;
+  const ids = new Set<string>();
+  for (const j of jobs) {
+    try {
+      for (const id of (JSON.parse(j.params) as { productIds?: string[] }).productIds ?? []) ids.add(id);
+    } catch {
+      /* ignore */
+    }
+  }
+  await reauditProducts(shop, admin, [...ids].slice(0, 250));
+}
+
+/**
+ * Fix flagged products: alt text / filename are updated for free right away for images that
+ * don't need conversion; images that need WebP conversion go to a normal optimize job (credits).
+ */
+export async function fixFromReport(args: { shop: string; admin: AdminClient; productIds: string[]; credits: number }) {
+  const { shop, admin, productIds } = args;
+  const settings = await getSettings(shop);
+  const images = await getProductImages(admin, productIds);
+  const plan = planFix(toFixInputs(images), settings, { alsoForConverted: true });
+  const gateway = new GraphqlMediaGateway(admin);
+  const outcomes = new Map<string, { title: string; meta: number; metaErr: string[]; convert: number; note?: string }>();
+  for (const id of productIds) outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], convert: 0 });
+
+  for (const change of plan.metadata) {
+    const o = outcomes.get(change.productId)!;
+    try {
+      await gateway.updateMetadata(change.mediaId, { alt: change.alt, filename: change.filename });
+      o.meta++;
+    } catch (err) {
+      o.metaErr.push(describeError(err));
+    }
+  }
+
+  // Which images actually can be converted (DB status) and why not otherwise.
+  const records = await db.imageRecord.findMany({
+    where: { shop, mediaId: { in: plan.convert.map((c) => c.mediaId) } },
+    select: { mediaId: true, status: true, skipReason: true },
+  });
+  const byMedia = new Map(records.map((r) => [r.mediaId, r]));
+  const convertProducts = new Set<string>();
+  for (const c of plan.convert) {
+    const rec = byMedia.get(c.mediaId);
+    const o = outcomes.get(c.productId)!;
+    if (rec?.status === IMAGE_STATUS.OPTIMIZING) o.note = "An image is being optimized right now.";
+    else if (rec?.status === IMAGE_STATUS.OPTIMIZED) o.note = "Already optimized by the app (Shopify still reports the old size; rescan later).";
+    else if (rec?.status === IMAGE_STATUS.SKIPPED && rec.skipReason && !/credit/i.test(rec.skipReason))
+      o.note = `Conversion skipped earlier: ${rec.skipReason}.`;
+    else {
+      o.convert++;
+      convertProducts.add(c.productId);
+    }
+  }
+
+  let jobMessage = "";
+  if (convertProducts.size > 0) {
+    if (args.credits < 1) jobMessage = "No credits left for WebP conversion.";
+    else {
+      try {
+        await startOptimizeJob({ shop, admin, productIds: [...convertProducts], testMode: false });
+      } catch (err) {
+        jobMessage = describeError(err);
+      }
+    }
+  }
+
+  await reauditProducts(shop, admin, productIds).catch((err) => console.error("[speed-report] re-audit failed", err));
+
+  const result: FixOutcome[] = [];
+  for (const [productId, o] of outcomes) {
+    const parts: string[] = [];
+    let tone: FixOutcome["tone"] = "success";
+    if (o.meta) parts.push(`Alt text / filename fixed on ${o.meta} image(s) (free).`);
+    if (o.metaErr.length) {
+      parts.push(`Could not update alt/filename: ${o.metaErr[0]}`);
+      tone = "critical";
+    }
+    if (o.convert) {
+      if (jobMessage) {
+        parts.push(`WebP conversion not started: ${jobMessage}`);
+        tone = tone === "critical" ? tone : "warning";
+      } else parts.push(`${o.convert} image(s) queued for WebP conversion (1 credit each).`);
+    }
+    if (o.note) {
+      parts.push(o.note);
+      if (tone === "success" && !o.meta && !o.convert) tone = "info";
+    }
+    if (parts.length === 0) {
+      parts.push("Nothing to fix: no missing alt text or messy filenames, and no images needing conversion.");
+      tone = "info";
+    }
+    console.log(`[speed-report] ${shop} fix ${productId}: ${parts.join(" ")}`);
+    result.push({ productId, title: o.title, tone, message: parts.join(" ") });
+  }
+  return result;
 }

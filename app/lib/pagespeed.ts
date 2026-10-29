@@ -66,3 +66,47 @@ export function scoreTone(score: number | null | undefined): "success" | "warnin
   if (score >= 50) return "warning";
   return "critical";
 }
+
+export const PSI_KEY_URL = "https://developers.google.com/speed/docs/insights/v5/get-started";
+
+export class PsiRateLimitError extends Error {
+  constructor() {
+    super("Google PageSpeed rate limit reached (no API key or the key's quota is used up).");
+  }
+}
+
+/** Value of KEY in .env text (supports quotes, comments, `export`). */
+export function readDotenvValue(text: string, key: string): string | undefined {
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!m || m[1] !== key) continue;
+    let v = m[2].trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    else v = v.replace(/\s+#.*$/, "");
+    return v.trim() || undefined;
+  }
+  return undefined;
+}
+
+/** Per-shop key wins; otherwise the app owner's env key. */
+export function pickPsiKey(shopKey: string | null | undefined, envKey: string | null | undefined): { key?: string; source: "shop" | "env" | "none" } {
+  if (shopKey?.trim()) return { key: shopKey.trim(), source: "shop" };
+  if (envKey?.trim()) return { key: envKey.trim(), source: "env" };
+  return { source: "none" };
+}
+
+/** Run a call, retrying PsiRateLimitError with backoff. */
+export async function withPsiRetry<T>(fn: () => Promise<T>, delaysMs = [5_000, 15_000], sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!(err instanceof PsiRateLimitError) || i >= delaysMs.length) throw err;
+      await sleep(delaysMs[i]);
+    }
+  }
+}
+
+export function maskKey(key: string): string {
+  return key.length <= 8 ? "••••" : `${key.slice(0, 4)}…${key.slice(-4)}`;
+}

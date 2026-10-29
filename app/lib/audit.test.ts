@@ -85,3 +85,58 @@ describe("PageSpeed parsing", () => {
     expect([scoreTone(95), scoreTone(60), scoreTone(20), scoreTone(null)]).toEqual(["success", "warning", "critical", "neutral"]);
   });
 });
+
+import { planFix } from "./audit-fix";
+import { maskKey, pickPsiKey, PsiRateLimitError, readDotenvValue, withPsiRetry } from "./pagespeed";
+
+describe("planFix", () => {
+  const base = { productId: "p1", productTitle: "Blue Mug", vendor: "Acme", productType: "Kitchen", width: 800, fileSize: 50_000 };
+  const t = { altTemplate: "{product_title} - {vendor}", filenameTemplate: "{product_title}-{index}" };
+  it("fixes alt and filename of WebP images for free, sends non-WebP to conversion", () => {
+    const plan = planFix(
+      [
+        { ...base, index: 1, mediaId: "m1", url: "https://cdn/x/IMG_1234.webp?v=1", alt: null, mimeType: "image/webp" },
+        { ...base, index: 2, mediaId: "m2", url: "https://cdn/x/blue-mug.png", alt: "ok", mimeType: "image/png" },
+      ],
+      t,
+    );
+    expect(plan.metadata).toEqual([{ mediaId: "m1", productId: "p1", alt: "Blue Mug - Acme", filename: "blue-mug-1.webp" }]);
+    expect(plan.convert.map((c) => c.mediaId)).toEqual(["m2"]);
+  });
+  it("returns nothing for a clean image", () => {
+    const plan = planFix([{ ...base, index: 1, mediaId: "m1", url: "https://cdn/blue-mug.webp", alt: "Blue mug", mimeType: "image/webp" }], t);
+    expect(plan).toEqual({ metadata: [], convert: [] });
+  });
+  it("dedupes filenames", () => {
+    const plan = planFix(
+      [
+        { ...base, index: 1, mediaId: "m1", url: "https://cdn/IMG_1.webp", alt: "a", mimeType: "image/webp" },
+        { ...base, index: 1, mediaId: "m2", url: "https://cdn/IMG_2.webp", alt: "a", mimeType: "image/webp" },
+      ],
+      { ...t, filenameTemplate: "{product_title}" },
+    );
+    expect(plan.metadata.map((m) => m.filename)).toEqual(["blue-mug.webp", "blue-mug-2.webp"]);
+  });
+});
+
+describe("pagespeed key helpers", () => {
+  it("reads .env values", () => {
+    expect(readDotenvValue('A=1\nPAGESPEED_API_KEY="AIzaXYZ"\n', "PAGESPEED_API_KEY")).toBe("AIzaXYZ");
+    expect(readDotenvValue("export PAGESPEED_API_KEY=abc # c\r\n", "PAGESPEED_API_KEY")).toBe("abc");
+    expect(readDotenvValue("PAGESPEED_API_KEY=\n", "PAGESPEED_API_KEY")).toBeUndefined();
+  });
+  it("prefers the shop key", () => {
+    expect(pickPsiKey(" s ", "e")).toEqual({ key: "s", source: "shop" });
+    expect(pickPsiKey("", "e")).toEqual({ key: "e", source: "env" });
+    expect(pickPsiKey("", undefined)).toEqual({ source: "none" });
+    expect(maskKey("AIzaSyABCDEFGHIJ")).toBe("AIza…GHIJ");
+  });
+  it("retries rate limits then gives up", async () => {
+    let n = 0;
+    const sleep = async () => undefined;
+    await expect(withPsiRetry(async () => { n++; throw new PsiRateLimitError(); }, [1, 1], sleep)).rejects.toBeInstanceOf(PsiRateLimitError);
+    expect(n).toBe(3);
+    n = 0;
+    expect(await withPsiRetry(async () => { if (++n < 2) throw new PsiRateLimitError(); return "ok"; }, [1], sleep)).toBe("ok");
+  });
+});
