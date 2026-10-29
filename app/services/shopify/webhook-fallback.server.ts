@@ -11,6 +11,7 @@ const done = new Map<string, string>(); // shop -> app URL already ensured in th
  * changes every run). Duplicate deliveries are harmless (auto-optimize dedupes).
  */
 export async function ensureProductWebhooks(admin: AdminClient, shop: string, appUrl = process.env.SHOPIFY_APP_URL) {
+  console.log(`[auto-optimize] ensure product webhooks: shop=${shop} appUrl=${appUrl ?? "(unset)"} alreadyDone=${done.get(shop) === appUrl}`);
   if (!appUrl || done.get(shop) === appUrl) return;
   const callbackUrl = `${appUrl.replace(/\/$/, "")}${PATH}`;
   const data = await gql<{
@@ -34,7 +35,7 @@ export async function ensureProductWebhooks(admin: AdminClient, shop: string, ap
       { topic, uri: callbackUrl },
     );
     const errs = res.webhookSubscriptionCreate.userErrors;
-    console.info(`[auto-optimize] ensure ${topic} -> ${callbackUrl}: ${errs.length ? errs.map((e) => e.message).join("; ") : "ok"}`);
+    console.log(`[auto-optimize] ensure ${topic} -> ${callbackUrl}: ${errs.length ? errs.map((e) => e.message).join("; ") : "ok"}`);
   }
   done.set(shop, appUrl);
 }

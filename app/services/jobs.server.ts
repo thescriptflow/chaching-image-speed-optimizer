@@ -168,7 +168,7 @@ export async function startRestoreJob(args: { shop: string; imageIds: string[] }
  */
 export async function startAutoOptimizeJob(args: { shop: string; admin: AdminClient; productId: string }) {
   const { shop, admin, productId } = args;
-  const log = (m: string) => console.info(`[auto-optimize] ${shop} ${productId}: ${m}`);
+  const log = (m: string) => console.log(`[auto-optimize] ${shop} ${productId}: ${m}`);
   let images: ProductImage[] = [];
   let rows: ImageRow[] = [];
   const decision = await planAutoOptimize(`${shop}|${productId}`, {

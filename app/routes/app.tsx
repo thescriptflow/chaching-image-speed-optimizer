@@ -10,7 +10,9 @@ import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.serv
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   try {
-    if ((await getSettings(session.shop)).autoOptimize) await ensureProductWebhooks(admin, session.shop);
+    const auto = (await getSettings(session.shop)).autoOptimize;
+    console.log(`[chaching v3] app load ${session.shop}: autoOptimize=${auto} appUrl=${process.env.SHOPIFY_APP_URL ?? "(unset)"}`);
+    if (auto) await ensureProductWebhooks(admin, session.shop);
   } catch (err) {
     console.warn("[auto-optimize] could not ensure product webhooks:", err);
   }

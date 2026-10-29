@@ -27,10 +27,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
-  const parsed = parseSettingsForm(await request.formData());
+  const form = await request.formData();
+  console.log(`[settings] save request from ${session.shop}: fields=${[...form.keys()].join(",")} autoOptimize=${form.get("autoOptimize")}`);
+  const parsed = parseSettingsForm(form);
+  if (!parsed.ok) console.log(`[settings] validation failed: ${JSON.stringify(parsed.errors)}`);
   if (!parsed.ok) return { ok: false as const, errors: parsed.errors };
   await saveSettings(session.shop, parsed.value);
-  console.info(`[settings] ${session.shop} saved: autoOptimize=${parsed.value.autoOptimize}`);
+  console.log(`[settings] ${session.shop} saved: autoOptimize=${parsed.value.autoOptimize}`);
   if (parsed.value.autoOptimize) {
     await ensureProductWebhooks(admin, session.shop).catch((err) =>
       console.warn("[auto-optimize] could not ensure product webhooks:", err),
