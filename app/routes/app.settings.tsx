@@ -146,9 +146,9 @@ export default function Settings() {
 
           <s-section heading="Automation">
             <s-switch
-              label="Auto-optimize new and updated products"
+              label="Auto-optimize new images"
               name="autoOptimize"
-              details="Placeholder: saved for later, not active yet."
+              details="When a product is created or updated, its new images are compressed to WebP automatically (1 credit each, backed up first, using your templates)."
               defaultChecked={s.autoOptimize}
             />
           </s-section>

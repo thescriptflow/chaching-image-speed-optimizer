@@ -28,6 +28,11 @@ api_version = "2026-10"
   topics = [ "app/scopes_update" ]
   uri = "/webhooks/app/scopes_update"
 
+  # Handled by: /app/routes/webhooks.products.tsx (auto-optimize new images)
+  [[webhooks.subscriptions]]
+  topics = [ "products/create", "products/update" ]
+  uri = "/webhooks/products"
+
   # Mandatory compliance topics for public apps
   # See: https://shopify.dev/docs/apps/build/privacy-law-compliance
   # Handled by: /app/routes/webhooks.customers.data_request.tsx

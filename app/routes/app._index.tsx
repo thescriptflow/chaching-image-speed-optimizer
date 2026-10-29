@@ -68,7 +68,7 @@ export default function Dashboard() {
       {data.activeJob && (
         <s-banner tone="info" heading="Optimization in progress">
           <s-paragraph>
-            {data.activeJob.type === "restore" ? "Restoring" : "Optimizing"}{" "}
+            {data.activeJob.type === "restore" ? "Restoring" : data.activeJob.type === "auto_optimize" ? "Auto-optimizing" : "Optimizing"}{" "}
             {data.activeJob.processed} of {data.activeJob.total} images. You can leave this page; the job
             keeps running.
           </s-paragraph>
@@ -127,7 +127,7 @@ export default function Dashboard() {
                 {data.recentJobs.map((j) => (
                   <s-table-row key={j.id}>
                     <s-table-cell>
-                      {j.type === "restore" ? "Restore" : "Optimize"}
+                      {j.type === "restore" ? "Restore" : j.type === "auto_optimize" ? "Auto-optimize" : "Optimize"}
                       {j.testMode ? " (test)" : ""}
                     </s-table-cell>
                     <s-table-cell>

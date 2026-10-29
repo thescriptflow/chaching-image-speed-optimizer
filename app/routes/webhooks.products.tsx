@@ -1,0 +1,16 @@
+import type { ActionFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import { startAutoOptimizeJob } from "../services/jobs.server";
+
+/** products/create + products/update: queue auto-optimization, answer 200 right away. */
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { shop, topic, payload, admin } = await authenticate.webhook(request);
+  const id = (payload as { admin_graphql_api_id?: string; id?: number })?.admin_graphql_api_id
+    ?? ((payload as { id?: number })?.id ? `gid://shopify/Product/${(payload as { id: number }).id}` : null);
+  if (admin && id) {
+    void startAutoOptimizeJob({ shop, admin, productId: id }).catch((err) =>
+      console.error(`[auto-optimize] ${topic} ${shop}:`, err),
+    );
+  }
+  return new Response();
+};

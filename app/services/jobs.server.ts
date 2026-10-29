@@ -3,8 +3,10 @@ import {
   IMAGE_STATUS,
   JOB_STATUS,
   JOB_TYPE,
+  type JobType,
   TEST_MODE_PRODUCT_LIMIT,
 } from "../lib/constants";
+import { decideAutoOptimize } from "../lib/auto-optimize";
 import { previewTemplates } from "../lib/templates";
 import { unauthenticated } from "../shopify.server";
 import { getBackupDriver } from "./backup/index.server";
@@ -22,6 +24,7 @@ import { getProductImages, type ProductImage } from "./shopify/products.server";
 import {
   createPrismaOptimizerStore,
   failStaleJobs,
+  getCreditBalance,
   getSettings,
   toImageRow,
   upsertScannedImages,
@@ -158,10 +161,56 @@ export async function startRestoreJob(args: { shop: string; imageIds: string[] }
   return job;
 }
 
+/**
+ * Webhook entry point: optimize new images on one product if the shop has
+ * auto-optimize on. Safe to call repeatedly (see decideAutoOptimize).
+ */
+export async function startAutoOptimizeJob(args: { shop: string; admin: AdminClient; productId: string }) {
+  const { shop, admin, productId } = args;
+  const settings = await getSettings(shop);
+  if (!settings.autoOptimize) return null;
+  await failStaleJobs(shop);
+  const activeJob = !!(await db.job.findFirst({
+    where: { shop, status: { in: [JOB_STATUS.QUEUED, JOB_STATUS.RUNNING] } },
+  }));
+  if (activeJob) return null; // our own media swaps fire update webhooks; never stack jobs
+  const images = await getProductImages(admin, [productId]);
+  const rows = await upsertScannedImages(shop, images, settings.minBytes);
+  const current = await db.imageRecord.findMany({
+    where: { shop, id: { in: rows.map((r) => r.id) } },
+    select: { id: true, status: true },
+  });
+  const decision = decideAutoOptimize({
+    enabled: settings.autoOptimize,
+    activeJob,
+    credits: await getCreditBalance(shop),
+    rows: current,
+  });
+  if (decision.action === "noop") return null;
+  const params = JSON.stringify({ productIds: [productId], source: "webhook" });
+  if (decision.action === "no-credits") {
+    return db.job.create({
+      data: {
+        shop, type: JOB_TYPE.AUTO_OPTIMIZE, total: decision.imageIds.length, skipped: decision.imageIds.length,
+        processed: decision.imageIds.length, status: JOB_STATUS.FAILED, params,
+        error: "Skipped: out of credits", finishedAt: new Date(),
+      },
+    });
+  }
+  const ids = new Set(decision.imageIds);
+  const items = withProductContext(images, rows.filter((r) => ids.has(r.id)));
+  const options = toOptimizeSettings(settings);
+  const job = await db.job.create({
+    data: { shop, type: JOB_TYPE.AUTO_OPTIMIZE, total: items.length, params },
+  });
+  launch(shop, job.id, JOB_TYPE.AUTO_OPTIMIZE, items, options);
+  return job;
+}
+
 function launch(
   shop: string,
   jobId: string,
-  type: "optimize" | "restore",
+  type: JobType,
   items: JobItem[],
   settings: OptimizeSettings,
 ) {

@@ -28,6 +28,7 @@ export type JobStatus = (typeof JOB_STATUS)[keyof typeof JOB_STATUS];
 export const JOB_TYPE = {
   OPTIMIZE: "optimize",
   RESTORE: "restore",
+  AUTO_OPTIMIZE: "auto_optimize",
 } as const;
 export type JobType = (typeof JOB_TYPE)[keyof typeof JOB_TYPE];
 
