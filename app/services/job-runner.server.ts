@@ -1,3 +1,4 @@
+import { describeError } from "../lib/errors";
 import { JOB_STATUS, type JobType } from "../lib/constants";
 import {
   NO_CREDITS,
@@ -91,7 +92,7 @@ export async function runJob(args: {
       status: JOB_STATUS.FAILED,
       processed,
       ...counts(summary),
-      error: err instanceof Error ? err.message : String(err),
+      error: describeError(err),
       finishedAt: new Date(),
     });
   }

@@ -1,3 +1,4 @@
+import { describeError } from "../../lib/errors";
 import type { MediaGateway, ReadyFile } from "./media-gateway.server";
 
 export interface SwapArgs {
@@ -167,5 +168,5 @@ async function waitForMediaOnProduct(
 }
 
 function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return describeError(err);
 }

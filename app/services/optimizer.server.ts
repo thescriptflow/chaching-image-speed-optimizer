@@ -1,3 +1,4 @@
+import { describeError } from "../lib/errors";
 import { IMAGE_STATUS } from "../lib/constants";
 import {
   filenameFromUrl,
@@ -232,7 +233,7 @@ export async function optimizeImage(
       warnings: swap.warnings,
     };
   } catch (err) {
-    return fail(err instanceof Error ? err.message : String(err));
+    return fail(describeError(err));
   }
 }
 
@@ -268,7 +269,7 @@ export async function restoreImage(
     // Restoring never refunds: the credit paid for a completed optimization.
     return { status: "restored", newMediaId: swap.newMediaId, warnings: swap.warnings };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = describeError(err);
     await store.updateImage(image.id, { error });
     return { status: "failed", error };
   }

@@ -1,3 +1,4 @@
+import { describeError } from "../lib/errors";
 import db from "../db.server";
 import {
   IMAGE_STATUS,
@@ -231,7 +232,7 @@ function launch(
       await jobReporter
         .update(jobId, {
           status: JOB_STATUS.FAILED,
-          error: err instanceof Error ? err.message : String(err),
+          error: describeError(err),
           finishedAt: new Date(),
         })
         .catch(() => undefined);

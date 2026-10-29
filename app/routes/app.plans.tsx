@@ -13,6 +13,7 @@ import {
   type ConfirmResult,
 } from "../services/billing.server";
 import { getCreditPools } from "../services/store.server";
+import { describeError } from "../lib/errors";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -47,13 +48,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin, session, redirect } = await authenticate.admin(request);
   const planId = String((await request.formData()).get("plan") ?? "");
+  let url: string;
   try {
-    const url = await createCreditPackPurchase({ admin, shop: session.shop, planId });
-    return redirect(url, { target: "_top" });
+    url = await createCreditPackPurchase({ admin, shop: session.shop, planId });
   } catch (err) {
+    if (err instanceof Response) throw err; // auth/bounce responses must reach Shopify's boundary
     console.error("[billing] purchase failed", err);
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: describeError(err) };
   }
+  // Outside the try: Shopify's redirect helper may throw a Response, which must not be caught.
+  return redirect(url, { target: "_top" });
 };
 
 const planName = (id: string) => PLANS.find((p) => p.id === id)?.name ?? id;
