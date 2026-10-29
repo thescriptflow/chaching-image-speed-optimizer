@@ -6,13 +6,23 @@ import { BrandHeader } from "../components/BrandHeader";
 import { formatBytes, percentSaved } from "../lib/format";
 import { authenticate } from "../shopify.server";
 import { getDashboardStats, getSettings } from "../services/store.server";
+import { getSpeedReport } from "../services/speed-report.server";
+import { estimateSecondsSaved } from "../lib/audit";
+import { scoreTone } from "../lib/pagespeed";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   await getSettings(session.shop); // creates defaults + free-tier credits on first visit
-  const stats = await getDashboardStats(session.shop);
+  const [stats, report] = await Promise.all([getDashboardStats(session.shop), getSpeedReport(session.shop)]);
   return {
     ...stats,
+    speed: {
+      hasAudit: !!report.audit,
+      flagged: report.audit?.status === "completed" ? (JSON.parse(report.audit.summary).flagged as number) : null,
+      score: report.latestHome?.score ?? null,
+      passwordProtected: report.latestHome?.passwordProtected ?? false,
+      saved: Math.max(0, report.weight.before - report.weight.after),
+    },
     activeJob: stats.activeJob
       ? {
           id: stats.activeJob.id,
@@ -82,6 +92,13 @@ export default function Dashboard() {
         </s-banner>
       )}
 
+      {!data.speed.hasAudit && (
+        <s-banner tone="info" heading="Find what slows your store down">
+          <s-paragraph>Scan every product image for oversized files, non-WebP formats, missing alt text and messy filenames.</s-paragraph>
+          <s-button slot="secondary-actions" href="/app/speed" variant="primary">Scan my store</s-button>
+        </s-banner>
+      )}
+
       <s-section heading="Overview">
         <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
           <s-box padding="base" borderWidth="base" borderRadius="base">
@@ -104,6 +121,30 @@ export default function Dashboard() {
             <s-text color="subdued">1 credit = 1 optimized image</s-text>
           </s-box>
         </s-grid>
+      </s-section>
+
+      <s-section heading="Speed & SEO">
+        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+          <s-box padding="base" borderWidth="base" borderRadius="base">
+            <s-text color="subdued">Mobile speed score</s-text>
+            <s-heading>{data.speed.score ?? "-"}</s-heading>
+            {data.speed.score != null && (
+              <s-badge tone={data.speed.passwordProtected ? "neutral" : scoreTone(data.speed.score)}>
+                {data.speed.passwordProtected ? "password page" : "homepage"}
+              </s-badge>
+            )}
+          </s-box>
+          <s-box padding="base" borderWidth="base" borderRadius="base">
+            <s-text color="subdued">Images with issues</s-text>
+            <s-heading>{data.speed.flagged ?? "-"}</s-heading>
+          </s-box>
+          <s-box padding="base" borderWidth="base" borderRadius="base">
+            <s-text color="subdued">Saved so far</s-text>
+            <s-heading>{formatBytes(data.speed.saved)}</s-heading>
+            <s-text color="subdued">about {estimateSecondsSaved(data.speed.saved)} s on 4G (estimate)</s-text>
+          </s-box>
+        </s-grid>
+        <s-button href="/app/speed">Open Speed report</s-button>
       </s-section>
 
       {data.scanned === 0 ? (

@@ -185,3 +185,47 @@ model Purchase {
 
   @@index([shop, createdAt])
 }
+
+/// One run of the image SEO/weight audit (Speed report).
+model AuditRun {
+  id           String    @id @default(cuid())
+  shop         String
+  /// running | completed | failed
+  status       String    @default("running")
+  productCount Int       @default(0)
+  imageCount   Int       @default(0)
+  totalBytes   Int       @default(0)
+  /// JSON: issue counts
+  summary      String    @default("{}")
+  /// JSON: flagged image rows (capped)
+  rows         String    @default("[]")
+  error        String?
+  createdAt    DateTime  @default(now())
+  finishedAt   DateTime?
+
+  @@index([shop, createdAt])
+}
+
+/// One Google PageSpeed Insights run (mobile).
+model SpeedTest {
+  id                String    @id @default(cuid())
+  shop              String
+  url               String
+  /// home | product
+  pageType          String    @default("home")
+  /// running | completed | failed
+  status            String    @default("running")
+  score             Int?
+  lcpMs             Int?
+  fcpMs             Int?
+  tbtMs             Int?
+  cls               Float?
+  speedIndexMs      Int?
+  passwordProtected Boolean   @default(false)
+  finalUrl          String?
+  error             String?
+  createdAt         DateTime  @default(now())
+  finishedAt        DateTime?
+
+  @@index([shop, createdAt])
+}
