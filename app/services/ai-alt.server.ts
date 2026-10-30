@@ -322,6 +322,12 @@ export async function saveSuggestions(
       errors.push(`${row.productTitle}: ${describeError(err)}`);
     }
   }
+  if (saved > 0) {
+    await db.shopSettings
+      .updateMany({ where: { shop }, data: { altWrittenCount: { increment: saved }, renamedCount: { increment: renamed.length } } })
+      .catch(() => undefined);
+    await db.shopSettings.updateMany({ where: { shop, onboardingFixedAt: null }, data: { onboardingFixedAt: new Date() } }).catch(() => undefined);
+  }
   return { saved, errors, productIds: [...productIds], renamed, renameErrors };
 }
 

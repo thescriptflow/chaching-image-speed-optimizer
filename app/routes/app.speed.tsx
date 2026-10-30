@@ -12,7 +12,7 @@ import { discardSuggestions, listOpenSuggestions, resolveAiProvider, saveSuggest
 import { reauditProducts } from "../services/speed-report.server";
 import { authenticate } from "../shopify.server";
 import { JobStartError } from "../services/jobs.server";
-import { fixFromReport, getSpeedReport, refreshAuditAfterJobs, startAudit, startSpeedTests, type FixOutcome } from "../services/speed-report.server";
+import { fixFromReport, getSpeedReport, markReportSeen, refreshAuditAfterJobs, startAudit, startSpeedTests, type FixOutcome } from "../services/speed-report.server";
 import { getCreditBalance, getSettings } from "../services/store.server";
 
 /** Shopify's nodes(ids:) accepts up to 250 ids, which bounds one Fix-all run. */
@@ -26,6 +26,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     getSpeedReport(shop), getSettings(shop), getCreditBalance(shop), listOpenSuggestions(shop), resolveAiProvider(shop),
   ]);
   const a = report.audit;
+  if (a?.status === "completed" && !settings.onboardingSeenAt) await markReportSeen(shop).catch(() => undefined);
   return {
     credits,
     aiKeySource: aiKey.provider === "none" ? ("none" as const) : aiKey.source,

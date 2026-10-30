@@ -232,6 +232,8 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
   const outcomes = new Map<string, { title: string; meta: number; metaErr: string[]; renamed: string[]; convert: number; note?: string }>();
   for (const id of productIds) outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], renamed: [], convert: 0 });
 
+  let altOk = 0;
+  let renameOk = 0;
   for (const change of plan.metadata) {
     const o = outcomes.get(change.productId)!;
     const from = images.find((i) => i.mediaId === change.mediaId);
@@ -239,7 +241,11 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     try {
       await gateway.updateMetadata(change.mediaId, { alt: change.alt, filename: change.filename });
       o.meta++;
-      if (change.filename) o.renamed.push(`${fromName} → ${change.filename}`);
+      if (change.alt) altOk++;
+      if (change.filename) {
+        renameOk++;
+        o.renamed.push(`${fromName} → ${change.filename}`);
+      }
     } catch (err) {
       if (change.filename) {
         // Rename refused: report it per image, but still apply the alt text if any.
@@ -248,6 +254,7 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
           try {
             await gateway.updateMetadata(change.mediaId, { alt: change.alt });
             o.meta++;
+            altOk++;
           } catch (err2) {
             o.metaErr.push(`alt text for ${fromName}: ${describeError(err2)}`);
           }
@@ -288,6 +295,7 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     }
   }
 
+  await recordProgress(shop, { alt: altOk, renamed: renameOk, fixed: true }).catch((err) => console.error("[speed-report] progress", err));
   await reauditProducts(shop, admin, productIds).catch((err) => console.error("[speed-report] re-audit failed", err));
 
   const result: FixOutcome[] = [];
@@ -318,4 +326,18 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     result.push({ productId, title: o.title, tone, message: parts.join(" ") });
   }
   return result;
+}
+
+/** Dashboard counters + onboarding "Fix" step. Safe to call often. */
+export async function recordProgress(shop: string, p: { alt?: number; renamed?: number; fixed?: boolean }) {
+  const data: Record<string, unknown> = {};
+  if (p.alt) data.altWrittenCount = { increment: p.alt };
+  if (p.renamed) data.renamedCount = { increment: p.renamed };
+  if (Object.keys(data).length) await db.shopSettings.updateMany({ where: { shop }, data });
+  if (p.fixed) await db.shopSettings.updateMany({ where: { shop, onboardingFixedAt: null }, data: { onboardingFixedAt: new Date() } });
+}
+
+/** Onboarding "See problems" step: the merchant opened a completed report. */
+export async function markReportSeen(shop: string) {
+  await db.shopSettings.updateMany({ where: { shop, onboardingSeenAt: null }, data: { onboardingSeenAt: new Date() } });
 }

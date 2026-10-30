@@ -72,6 +72,13 @@ model ShopSettings {
   openaiApiKey     String   @default("")
   /// Optional Google Gemini API key for AI alt text (overrides GEMINI_API_KEY; preferred over OpenAI).
   geminiApiKey     String   @default("")
+  /// Onboarding checklist: Scan -> See problems -> Fix.
+  onboardingSeenAt       DateTime?
+  onboardingFixedAt      DateTime?
+  onboardingCelebratedAt DateTime?
+  /// Lifetime counters for the dashboard results.
+  altWrittenCount  Int      @default(0)
+  renamedCount     Int      @default(0)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
