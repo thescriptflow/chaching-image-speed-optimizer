@@ -1,4 +1,7 @@
-# This file stores configurations for your Shopify app.
+# DEV config: used by `npx shopify app dev` (URLs are auto-updated to the tunnel).
+# Production lives in shopify.app.production.toml (a SEPARATE Partner app) so dev
+# never overwrites the live Railway URLs. Deploy prod with:
+#   npx shopify app deploy --config production
 name = "ChaChing Image Speed Optimizer"
 client_id = "f9d4e1e38f6d41502fd4a0bdce276ac7"
 application_url = "https://example.com"

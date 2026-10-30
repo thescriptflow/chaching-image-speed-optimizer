@@ -1,7 +1,5 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
+import { createTestDb, hasTestDb } from "../test/test-db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("../db.server", () => ({ default: {} }));
@@ -9,20 +7,18 @@ import { applyChargeStatus, isTestBilling, plansReturnUrl, toChargeGid } from ".
 import { createPrismaOptimizerStore, ensureMonthlyFreeCredits, getCreditPools, getSettings, grantPurchasedCredits } from "./store.server";
 
 let db: PrismaClient;
-let dir: string;
 const SHOP = "bill.myshopify.com";
 
+let drop: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(os.tmpdir(), "chaching-bill-"));
-  db = new PrismaClient({ datasourceUrl: `file:${path.join(dir, "t.db")}` });
-  const m = path.resolve("prisma/migrations");
-  for (const name of readdirSync(m).sort()) {
-    let sql: string;
-    try { sql = readFileSync(path.join(m, name, "migration.sql"), "utf8"); } catch { continue; }
-    for (const stmt of sql.split(";\n").map((s) => s.trim()).filter(Boolean)) await db.$executeRawUnsafe(stmt);
-  }
+  if (!hasTestDb) return;
+  const t = await createTestDb("bill");
+  db = t.db;
+  drop = t.drop;
+}, 60_000);
+afterAll(async () => {
+  await drop();
 });
-afterAll(async () => { await db.$disconnect(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("billing helpers", () => {
   it("test billing defaults on outside production and honours the flag", () => {
@@ -37,7 +33,7 @@ describe("billing helpers", () => {
   });
 });
 
-describe("credit granting (sqlite)", () => {
+describe.runIf(hasTestDb)("credit granting", () => {
   it("grants purchased credits exactly once per charge", async () => {
     await getSettings(SHOP, db);
     expect(await grantPurchasedCredits({ shop: SHOP, chargeId: "c1", credits: 1000 }, db)).toBe(true);

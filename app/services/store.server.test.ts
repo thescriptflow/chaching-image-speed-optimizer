@@ -1,7 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
+import { createTestDb, hasTestDb } from "../test/test-db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPrismaOptimizerStore, getCreditBalance, getDashboardStats, getSettings, listRestorableImages, saveSettings, upsertScannedImages } from "./store.server";
 import { eraseShopData } from "./shop-data.server";
@@ -9,33 +10,21 @@ import { LocalBackupDriver } from "./backup/local-driver.server";
 import type { ProductImage } from "./shopify/products.server";
 
 /**
- * Integration test against a throw-away SQLite database built from the real
+ * Integration test against a throw-away Postgres schema (TEST_DATABASE_URL) built from the real
  * migration files, so schema drift is caught.
  */
 let db: PrismaClient;
-let dir: string;
 
+const dir = mkdtempSync(path.join(os.tmpdir(), "chaching-db-"));
+let drop: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(os.tmpdir(), "chaching-db-"));
-  db = new PrismaClient({ datasourceUrl: `file:${path.join(dir, "test.db")}` });
-  const migrations = path.resolve("prisma/migrations");
-  for (const name of readdirSync(migrations).sort()) {
-    const file = path.join(migrations, name, "migration.sql");
-    let sql: string;
-    try {
-      sql = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    for (const stmt of sql.split(";\n").map((s) => s.trim()).filter(Boolean)) {
-      await db.$executeRawUnsafe(stmt);
-    }
-  }
-});
-
+  if (!hasTestDb) return;
+  const t = await createTestDb("store");
+  db = t.db;
+  drop = t.drop;
+}, 60_000);
 afterAll(async () => {
-  await db.$disconnect();
-  rmSync(dir, { recursive: true, force: true });
+  await drop();
 });
 
 const SHOP = "test.myshopify.com";
@@ -45,7 +34,7 @@ const img = (n: number, over: Partial<ProductImage> = {}): ProductImage => ({
   width: 1000, height: 1000, fileSize: 400_000, mimeType: "image/jpeg", status: "READY", position: n, ...over,
 });
 
-describe("store (sqlite)", () => {
+describe.runIf(hasTestDb)("store", () => {
   it("creates default settings once and grants free-tier credits once", async () => {
     const a = await getSettings(SHOP, db);
     const b = await getSettings(SHOP, db);

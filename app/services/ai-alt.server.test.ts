@@ -1,7 +1,5 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
+import { createTestDb, hasTestDb } from "../test/test-db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const holder = vi.hoisted(() => ({ db: null as unknown }));
@@ -14,29 +12,26 @@ import { processSuggestion } from "./ai-alt.server";
 import { getCreditBalance, spendCreditsOnce } from "./store.server";
 
 let db: PrismaClient;
-let dir: string;
 const SHOP = "ai.myshopify.com";
 const PROV = { provider: "gemini" as const, key: "AIza-test" };
 const ctx = { productTitle: "Blue Mug", vendor: "Acme" };
 
+let drop: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(os.tmpdir(), "chaching-ai-"));
-  db = new PrismaClient({ datasourceUrl: `file:${path.join(dir, "t.db")}` });
+  if (!hasTestDb) return;
+  const t = await createTestDb("ai");
+  db = t.db;
+  drop = t.drop;
   holder.db = db;
-  await db.$queryRawUnsafe("PRAGMA busy_timeout = 10000");
-  const m = path.resolve("prisma/migrations");
-  for (const name of readdirSync(m).sort()) {
-    let sql: string;
-    try { sql = readFileSync(path.join(m, name, "migration.sql"), "utf8"); } catch { continue; }
-    for (const stmt of sql.split(";\n").map((s) => s.trim()).filter(Boolean)) await db.$executeRawUnsafe(stmt);
-  }
-}, 30_000);
-afterAll(async () => { await db.$disconnect(); rmSync(dir, { recursive: true, force: true }); });
+}, 60_000);
+afterAll(async () => {
+  await drop();
+});
 
 const newRow = () =>
   db.altSuggestion.create({ data: { shop: SHOP, mediaId: `m${Math.random()}`, productId: "p", productTitle: "Blue Mug", imageUrl: "https://cdn/x.jpg" } });
 
-describe("AI alt generation billing", () => {
+describe.runIf(hasTestDb)("AI alt generation billing", () => {
   it("charges 1 credit on success, exactly once", async () => {
     const before = await getCreditBalance(SHOP, db);
     const row = await newRow();
@@ -124,7 +119,7 @@ describe("Gemini key handling", () => {
 });
 
 import { saveSuggestions } from "./ai-alt.server";
-describe("saveSuggestions renames messy filenames for free", () => {
+describe.runIf(hasTestDb)("saveSuggestions renames messy filenames for free", () => {
   it("renames images_1_<uuid> from the new alt, keeps clean names, falls back to alt-only on rename error", async () => {
     const mk = (mediaId: string, url: string) =>
       db.altSuggestion.create({ data: { shop: "ren.myshopify.com", mediaId, productId: "p", productTitle: "Mug", imageUrl: url, status: "pending", newAlt: "Blue ceramic mug" } });

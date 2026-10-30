@@ -1,3 +1,8 @@
 .cache
 build
 node_modules
+.env
+.env.*
+.backups
+.git
+prisma/dev.sqlite*
