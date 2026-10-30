@@ -110,3 +110,9 @@ export async function withPsiRetry<T>(fn: () => Promise<T>, delaysMs = [5_000, 1
 export function maskKey(key: string): string {
   return key.length <= 8 ? "••••" : `${key.slice(0, 4)}…${key.slice(-4)}`;
 }
+
+/** Any non-empty key without whitespace (Google's AQ. auth keys contain dots; formats change). */
+export function isPlausibleKey(key: string): boolean {
+  const k = key.trim();
+  return k.length > 0 && k.length <= 512 && !/\s/.test(k);
+}

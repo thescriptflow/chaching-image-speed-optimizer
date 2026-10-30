@@ -214,3 +214,11 @@ describe("Gemini helpers", () => {
     expect(pickAiProvider({ geminiShop: " " })).toEqual({ provider: "none" });
   });
 });
+
+import { isPlausibleKey } from "./pagespeed";
+describe("isPlausibleKey", () => {
+  it("accepts any non-empty key without spaces", () => {
+    for (const k of ["AQ.Ab8RN6Kx-abc_def.ghi", "AIzaSyABC", "sk-proj-x", "x"]) expect(isPlausibleKey(k)).toBe(true);
+    for (const k of ["", "   ", "AQ.Ab 12"]) expect(isPlausibleKey(k)).toBe(false);
+  });
+});

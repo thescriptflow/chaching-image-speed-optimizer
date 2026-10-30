@@ -90,6 +90,11 @@ export const AI_ALT_DELAY_MS = 4_500;
 
 export type AiProvider = "gemini" | "openai";
 
+/** Auth errors where trying the other way of sending the key is worthwhile. */
+export function isGeminiAuthError(status: number, message = ""): boolean {
+  return status === 401 || status === 403 || (status === 400 && /api[ _]?key|credential|ACCESS_TOKEN_TYPE/i.test(message));
+}
+
 export function geminiEndpoint(model = GEMINI_MODEL): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 }
@@ -147,8 +152,11 @@ export function describeGeminiError(status: number, body: unknown): Error {
       daily,
     );
   }
-  if (status === 400 && /api key/i.test(message)) return new Error("Your Gemini API key is not valid. Check it in Settings.");
-  if (status === 403) return new Error(`Google refused the Gemini API key (HTTP 403)${message ? `: ${message}` : ""}`);
+  if (status === 401 || status === 403 || (status === 400 && /api[ _]?key/i.test(message))) {
+    return new Error(
+      `Google rejected the Gemini API key (HTTP ${status})${message ? `: ${message}` : ""}. Paste the whole key from aistudio.google.com/apikey in Settings, including "AQ." at the start.`,
+    );
+  }
   if (status === 404) return new Error(`Gemini model ${GEMINI_MODEL} is not available for this key${message ? `: ${message}` : ""}`);
   return new Error(`Gemini error (HTTP ${status})${message ? `: ${message}` : ""}`);
 }

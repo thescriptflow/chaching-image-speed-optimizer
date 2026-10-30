@@ -23,13 +23,14 @@ beforeAll(async () => {
   dir = mkdtempSync(path.join(os.tmpdir(), "chaching-ai-"));
   db = new PrismaClient({ datasourceUrl: `file:${path.join(dir, "t.db")}` });
   holder.db = db;
+  await db.$queryRawUnsafe("PRAGMA busy_timeout = 10000");
   const m = path.resolve("prisma/migrations");
   for (const name of readdirSync(m).sort()) {
     let sql: string;
     try { sql = readFileSync(path.join(m, name, "migration.sql"), "utf8"); } catch { continue; }
     for (const stmt of sql.split(";\n").map((s) => s.trim()).filter(Boolean)) await db.$executeRawUnsafe(stmt);
   }
-});
+}, 30_000);
 afterAll(async () => { await db.$disconnect(); rmSync(dir, { recursive: true, force: true }); });
 
 const newRow = () =>
@@ -95,5 +96,29 @@ describe("generateAltWithGemini", () => {
         ? new Response("x", { headers: { "content-type": "image/jpeg" } })
         : new Response(JSON.stringify({ error: { message: "per minute" } }), { status: 429 })) as unknown as typeof fetch;
     await expect(generateAltWithGemini("k", "https://cdn/x.jpg", ctx, fake)).rejects.toThrow(/rate limit/);
+  });
+});
+
+describe("Gemini key handling", () => {
+  it("sends AQ. keys untouched in x-goog-api-key and falls back to ?key= on 401", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("https://cdn")) return new Response("x", { headers: { "content-type": "image/jpeg" } });
+      if (!url.includes("?key=")) return new Response(JSON.stringify({ error: { message: "ACCESS_TOKEN_TYPE_UNSUPPORTED" } }), { status: 401 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Blue mug" }] } }] }));
+    }) as unknown as typeof fetch;
+    expect(await generateAltWithGemini("  AQ.Ab12.cd-EF  ", "https://cdn/x.jpg", ctx, fake)).toBe("Blue mug");
+    const h = calls[1].init?.headers as Record<string, string>;
+    expect(h["x-goog-api-key"]).toBe("AQ.Ab12.cd-EF");
+    expect(h.Authorization).toBeUndefined();
+    expect(calls[2].url).toMatch(/\?key=AQ\.Ab12\.cd-EF$/);
+  });
+  it("shows Google's own error text when both ways fail", async () => {
+    const fake = (async (url: string) =>
+      url.startsWith("https://cdn")
+        ? new Response("x", { headers: { "content-type": "image/jpeg" } })
+        : new Response(JSON.stringify({ error: { message: "API key not valid. Please pass a valid API key." } }), { status: 400 })) as unknown as typeof fetch;
+    await expect(generateAltWithGemini("AQ.bad", "https://cdn/x.jpg", ctx, fake)).rejects.toThrow(/HTTP 400\): API key not valid\. Please pass a valid API key\./);
   });
 });

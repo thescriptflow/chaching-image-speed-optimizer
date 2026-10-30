@@ -7,6 +7,7 @@ import {
   describeGeminiError,
   geminiEndpoint,
   geminiRequestBody,
+  isGeminiAuthError,
   parseGeminiAlt,
   pickAiProvider,
   sizedImageUrl,
@@ -83,13 +84,27 @@ export async function generateAltWithGemini(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const img = await fetchImageBase64(imageUrl, fetchImpl);
-  const res = await fetchImpl(geminiEndpoint(), {
+  const key = apiKey.trim();
+  const payload = JSON.stringify(geminiRequestBody(img.data, img.mimeType, ctx));
+  // Google's docs: send the key in the x-goog-api-key header (works for AIza and AQ. keys).
+  // Never send Authorization: Bearer with it. On an auth error, retry once with ?key=.
+  let res = await fetchImpl(geminiEndpoint(), {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify(geminiRequestBody(img.data, img.mimeType, ctx)),
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: payload,
     signal: AbortSignal.timeout(60_000),
   });
-  const body = await res.json().catch(() => null);
+  let body = await res.json().catch(() => null);
+  if (!res.ok && isGeminiAuthError(res.status, (body as { error?: { message?: string } } | null)?.error?.message)) {
+    console.warn(`[ai-alt] Gemini rejected header auth (HTTP ${res.status}); retrying with ?key=`);
+    res = await fetchImpl(`${geminiEndpoint()}?key=${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      signal: AbortSignal.timeout(60_000),
+    });
+    body = await res.json().catch(() => null);
+  }
   if (!res.ok) throw describeGeminiError(res.status, body);
   return parseGeminiAlt(body);
 }

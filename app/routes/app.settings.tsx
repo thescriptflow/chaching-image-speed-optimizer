@@ -10,7 +10,7 @@ import { getSettings, saveSettings } from "../services/store.server";
 import { envPsiKey } from "../services/speed-report.server";
 import { envGeminiKey, envOpenAiKey } from "../services/ai-alt.server";
 import { AI_ALT_CREDITS, GEMINI_KEY_URL, OPENAI_KEY_URL } from "../lib/ai-alt";
-import { maskKey, PSI_KEY_URL } from "../lib/pagespeed";
+import { isPlausibleKey, maskKey, PSI_KEY_URL } from "../lib/pagespeed";
 import db from "../db.server";
 import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
 
@@ -42,8 +42,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (form.get("intent") === "geminiKey") {
     const key = String(form.get("geminiApiKey") ?? "").trim();
     const clear = form.get("clear") === "1";
-    if (!clear && !/^[A-Za-z0-9_-]{20,80}$/.test(key)) {
-      return { ok: false as const, psi: "gem" as string, errors: { geminiApiKey: "That doesn't look like a Gemini API key (it usually starts with AIza)." } as Record<string, string> };
+    if (!clear && !isPlausibleKey(key)) {
+      return { ok: false as const, psi: "gem" as string, errors: { geminiApiKey: "Paste the whole key (no spaces). New AI Studio keys start with AQ. and older ones with AIza; both work." } as Record<string, string> };
     }
     await getSettings(session.shop);
     await db.shopSettings.update({ where: { shop: session.shop }, data: { geminiApiKey: clear ? "" : key } });
@@ -53,8 +53,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (form.get("intent") === "aiKey") {
     const key = String(form.get("openaiApiKey") ?? "").trim();
     const clear = form.get("clear") === "1";
-    if (!clear && !/^sk-[A-Za-z0-9_-]{20,}$/.test(key)) {
-      return { ok: false as const, psi: "ai" as string, errors: { openaiApiKey: "That doesn't look like an OpenAI secret key (it starts with sk-)." } as Record<string, string> };
+    if (!clear && !isPlausibleKey(key)) {
+      return { ok: false as const, psi: "ai" as string, errors: { openaiApiKey: "Paste the whole key (no spaces)." } as Record<string, string> };
     }
     await getSettings(session.shop);
     await db.shopSettings.update({ where: { shop: session.shop }, data: { openaiApiKey: clear ? "" : key } });
@@ -64,8 +64,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (form.get("intent") === "psiKey") {
     const key = String(form.get("pagespeedApiKey") ?? "").trim();
     const clear = form.get("clear") === "1";
-    if (!clear && !/^[A-Za-z0-9_-]{20,60}$/.test(key)) {
-      return { ok: false as const, psi: "psi" as string, errors: { pagespeedApiKey: "That doesn't look like a Google API key (it usually starts with AIza and is 39 characters)." } as Record<string, string> };
+    if (!clear && !isPlausibleKey(key)) {
+      return { ok: false as const, psi: "psi" as string, errors: { pagespeedApiKey: "Paste the whole key (no spaces)." } as Record<string, string> };
     }
     await getSettings(session.shop);
     await db.shopSettings.update({ where: { shop: session.shop }, data: { pagespeedApiKey: clear ? "" : key, pagespeedLimitedAt: null } });
@@ -266,7 +266,7 @@ export default function Settings() {
             <s-paragraph>
               Google Gemini looks at each product photo and writes alt text ({AI_ALT_CREDITS} app credit per image). Google's free tier
               costs nothing. Get a key at <s-link href={GEMINI_KEY_URL} target="_blank">aistudio.google.com/apikey</s-link> (click{" "}
-              <s-text type="strong">Create API key</s-text>), then paste it here. Used before OpenAI when both are set.
+              <s-text type="strong">Create API key</s-text>), then paste the whole key here, including the "AQ." at the start. Used before OpenAI when both are set.
             </s-paragraph>
             <s-text color="subdued">
               {s.gemKeyMasked
@@ -278,7 +278,7 @@ export default function Settings() {
             <s-text-field
               label="Gemini API key"
               name="geminiApiKey"
-              placeholder="AIza..."
+              placeholder="AQ.Ab... or AIza..."
               autocomplete="off"
               {...(gemResult?.errors?.geminiApiKey ? { error: gemResult.errors.geminiApiKey } : {})}
             />
