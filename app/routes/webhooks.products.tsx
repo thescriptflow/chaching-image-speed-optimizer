@@ -13,6 +13,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     void startAutoOptimizeJob({ shop, admin, productId: id }).catch((err) =>
       console.error(`[auto-optimize] ${topic} ${shop}:`, err),
     );
+    // Refresh this product's rows in the latest audit (and the health score).
+    void import("../services/speed-report.server")
+      .then(({ reauditProducts }) => reauditProducts(shop, admin, [id]))
+      .catch((err) => console.error(`[speed-report] webhook re-audit ${shop}:`, err));
   }
   return new Response();
 };

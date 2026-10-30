@@ -267,3 +267,17 @@ model AltSuggestion {
 
   @@index([shop, status])
 }
+
+/// Store health score history (one row per change, at most hourly when unchanged).
+model ScoreSnapshot {
+  id         String   @id @default(cuid())
+  shop       String
+  score      Int
+  imageScore Int
+  psiScore   Int?
+  flagged    Int      @default(0)
+  images     Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([shop, createdAt])
+}

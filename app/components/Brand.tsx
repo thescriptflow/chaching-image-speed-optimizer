@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { BRAND } from "../lib/constants";
-import type { HealthTone } from "../lib/health";
+import { sparklinePoints, type HealthTone } from "../lib/health";
 
 const TONE_COLOR: Record<HealthTone, string> = { success: BRAND.green, warning: BRAND.gold, critical: BRAND.red };
 
@@ -35,16 +35,26 @@ export function HealthRing({ score, tone, label, size = 148 }: { score: number; 
   );
 }
 
-/** Small hero illustration: coin + lightning bolt over an image frame. Decorative. */
-export function HeroArt({ size = 120 }: { size?: number }) {
+/** The single ChaChing logo mark: gold coin with a lightning bolt. Decorative. */
+export function LogoMark({ size = 40 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-      <rect x="10" y="26" width="72" height="56" rx="10" fill="#fff" opacity="0.95" />
-      <path d="M18 74 L38 52 L52 66 L62 56 L76 74 Z" fill={BRAND.teal} />
-      <circle cx="64" cy="42" r="6" fill={BRAND.lime} />
-      <circle cx="86" cy="76" r="24" fill={BRAND.gold} stroke="#B45309" strokeWidth="3" />
-      <text x="86" y="86" textAnchor="middle" fontSize="28" fontWeight="900" fill="#78350F">$</text>
-      <path d="M96 10 L82 34 H92 L86 52 L104 24 H94 Z" fill={BRAND.lime} stroke={BRAND.ink} strokeWidth="1.5" />
+    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" focusable="false" style={{ flexShrink: 0 }}>
+      <circle cx="20" cy="20" r="18" fill={BRAND.gold} stroke="#B45309" strokeWidth="2.5" />
+      <path d="M22.5 8 L13 22 H19 L17 32 L27 17 H21 Z" fill={BRAND.ink} />
+    </svg>
+  );
+}
+
+/** Tiny score trend line (oldest first). */
+export function Sparkline({ scores, width = 160, height = 40 }: { scores: number[]; width?: number; height?: number }) {
+  const pts = sparklinePoints(scores, width, height);
+  if (!pts) return null;
+  const last = pts.split(" ").at(-1)!.split(",");
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Score trend: ${scores.join(", ")}`}>
+      <line x1="0" x2={width} y1={height / 2} y2={height / 2} stroke="#E5E7EB" strokeDasharray="3 3" />
+      <polyline points={pts} fill="none" stroke={BRAND.green} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={last[0]} cy={last[1]} r="3.5" fill={BRAND.green} />
     </svg>
   );
 }

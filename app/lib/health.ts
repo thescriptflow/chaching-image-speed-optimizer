@@ -84,3 +84,43 @@ export function onboardingProgress(s: OnboardingState) {
   const done = steps.filter((x) => x.done).length;
   return { steps, done, total: steps.length, complete: done === steps.length };
 }
+
+/** Hours after which the dashboard starts a fresh background scan. */
+export const AUTO_RESCAN_HOURS = 24;
+
+/** Record a snapshot when the score changed, or when the last one is older than `minGapMs` (keeps history light). */
+export function shouldSnapshot(last: { score: number; createdAt: Date } | null, score: number, now = new Date(), minGapMs = 6 * 3600_000): boolean {
+  if (!last) return true;
+  if (last.score !== score) return true;
+  return now.getTime() - last.createdAt.getTime() >= minGapMs;
+}
+
+export function isStale(finishedAt: Date | string | null | undefined, now = new Date(), hours = AUTO_RESCAN_HOURS): boolean {
+  if (!finishedAt) return true;
+  return now.getTime() - new Date(finishedAt).getTime() >= hours * 3600_000;
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 days ago". */
+export function timeAgo(date: Date | string | null | undefined, now = new Date()): string {
+  if (!date) return "never";
+  const s = Math.max(0, Math.round((now.getTime() - new Date(date).getTime()) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+
+/** SVG polyline points for a sparkline (0-100 scores, oldest first). */
+export function sparklinePoints(scores: number[], width = 160, height = 40, pad = 3): string {
+  if (scores.length === 0) return "";
+  const step = scores.length > 1 ? (width - pad * 2) / (scores.length - 1) : 0;
+  return scores
+    .map((v, i) => {
+      const x = scores.length > 1 ? pad + i * step : width / 2;
+      const y = pad + (1 - Math.max(0, Math.min(100, v)) / 100) * (height - pad * 2);
+      return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`;
+    })
+    .join(" ");
+}

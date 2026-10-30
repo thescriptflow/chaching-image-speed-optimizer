@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
-import { BrandStyles, Celebration, HealthRing, Skeleton, StatCard } from "../components/Brand";
+import { BrandStyles, Celebration, HealthRing, Skeleton, Sparkline, StatCard } from "../components/Brand";
 import db from "../db.server";
 import type { AuditRow, AuditSummary } from "../lib/audit";
 import { BRAND } from "../lib/constants";
-import { computeHealthScore, HEALTH_WEIGHTS, onboardingProgress } from "../lib/health";
+import { computeHealthScore, HEALTH_WEIGHTS, onboardingProgress, timeAgo } from "../lib/health";
 import { resolveAiProvider } from "../services/ai-alt.server";
-import { fixFromReport } from "../services/speed-report.server";
+import { autoRefresh, fixFromReport, recordScoreSnapshot, refreshAuditAfterJobs, startAudit } from "../services/speed-report.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { BrandHeader } from "../components/BrandHeader";
 import { formatBytes, percentSaved } from "../lib/format";
@@ -17,10 +17,16 @@ import { getSpeedReport } from "../services/speed-report.server";
 import { estimateSecondsSaved } from "../lib/audit";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const settings = await getSettings(shop); // creates defaults + free-tier credits on first visit
-  const [stats, report, ai, perProductRaw] = await Promise.all([
+  // Live data: re-audit products changed by finished jobs; background rescan if the last scan is > 24 h old.
+  const autoRescan = await autoRefresh(shop, admin).catch((err) => {
+    console.error("[dashboard] auto refresh failed", err);
+    return false;
+  });
+  await recordScoreSnapshot(shop).catch(() => undefined);
+  const [stats, report, ai, perProductRaw, snapshots] = await Promise.all([
     getDashboardStats(shop),
     getSpeedReport(shop),
     resolveAiProvider(shop),
@@ -30,6 +36,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       _sum: { originalBytes: true, optimizedBytes: true },
       _count: { _all: true },
     }),
+    db.scoreSnapshot.findMany({ where: { shop }, orderBy: { createdAt: "desc" }, take: 30, select: { score: true, createdAt: true } }),
   ]);
   const completed = report.audit?.status === "completed" ? report.audit : null;
   const summary = completed ? (JSON.parse(completed.summary) as AuditSummary) : null;
@@ -51,9 +58,17 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     .filter((p) => p.before > p.after)
     .sort((a, b) => b.before - b.after - (a.before - a.after))
     .slice(0, 8);
+  const history = snapshots.reverse();
+  const auditRunning = report.audit?.status === "running";
   return {
     ...stats,
     health,
+    history: history.map((h) => h.score),
+    firstScore: history[0]?.score ?? null,
+    firstScoreAt: history[0]?.createdAt.toISOString() ?? null,
+    updatedAt: (completed?.finishedAt ?? completed?.createdAt)?.toISOString() ?? null,
+    auditRunning,
+    autoRescan,
     summary,
     flaggedProducts,
     convertCandidates: summary ? Math.max(summary.oversized, summary["not-webp"]) : 0,
@@ -105,6 +120,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const form = await request.formData();
+  if (form.get("intent") === "refresh") {
+    await refreshAuditAfterJobs(shop, admin).catch(() => undefined);
+    await startAudit(shop);
+    return { ok: true, message: "Rescanning your store in the background. The score updates by itself in about a minute." };
+  }
   if (form.get("intent") !== "fixEverything") return { ok: false, message: "Unknown action." };
   const audit = await db.auditRun.findFirst({ where: { shop, status: "completed" }, orderBy: { createdAt: "desc" } });
   if (!audit) return { ok: false, message: "Scan your store first, then fix everything in one click." };
@@ -163,10 +183,11 @@ export default function Dashboard() {
   const nav = useNavigation();
   const revalidator = useRevalidator();
   const fixing = nav.state === "submitting" && nav.formData?.get("intent") === "fixEverything";
+  const refreshing = (nav.state === "submitting" && nav.formData?.get("intent") === "refresh") || data.auditRunning;
   const loading = nav.state === "loading" && nav.location?.pathname === "/app";
 
   // Poll while a job is running so progress updates live.
-  const active = !!data.activeJob;
+  const active = !!data.activeJob || data.auditRunning;
   useEffect(() => {
     if (!active) return;
     const t = setInterval(() => revalidator.revalidate(), 3000);
@@ -189,7 +210,7 @@ export default function Dashboard() {
       </s-button>
       <BrandStyles />
 
-      <BrandHeader hero subtitle="Lighter images, faster pages, better image SEO. Every KB saved is money in the bank. 💰" />
+      <BrandHeader subtitle="Lighter images, faster pages, better image SEO. Every KB saved is money in the bank. 💰" />
 
       {result && (
         <s-banner tone={result.ok ? "success" : "warning"} heading={result.ok ? "Done!" : "Partly done"}>
@@ -246,8 +267,25 @@ export default function Dashboard() {
                   ))}
                 </s-unordered-list>
               )}
+              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                {data.history.length > 1 && <Sparkline scores={data.history} />}
+                {data.firstScore != null && data.history.length > 1 && (
+                  <s-text>
+                    Score: {data.firstScore} → {h.score} since {new Date(data.firstScoreAt!).toLocaleDateString()}
+                  </s-text>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <s-text color="subdued">
+                  {data.auditRunning ? "Updating now…" : `Last updated ${timeAgo(data.updatedAt)}`}
+                </s-text>
+                <Form method="post">
+                  <input type="hidden" name="intent" value="refresh" />
+                  <s-button type="submit" variant="tertiary" {...(refreshing ? { loading: true } : {})}>↻ Refresh</s-button>
+                </Form>
+              </div>
               <s-text color="subdued">
-                Score = image checks{h.psiScore != null ? ` (70%) + mobile PageSpeed ${h.psiScore} (30%)` : ""}. Rescan after fixing to update it.
+                Score = image checks{h.psiScore != null ? ` (70%) + mobile PageSpeed ${h.psiScore} (30%)` : ""}. Updates by itself after fixes, conversions and product edits, and rescans daily.
               </s-text>
               {data.flaggedProducts > 0 && (
                 <Form method="post">

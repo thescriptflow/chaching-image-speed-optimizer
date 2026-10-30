@@ -37,3 +37,28 @@ describe("onboardingProgress", () => {
     expect(onboardingProgress({ scanned: true, seen: true, fixed: true }).complete).toBe(true);
   });
 });
+
+import { isStale, shouldSnapshot, sparklinePoints, timeAgo } from "./health";
+describe("score history helpers", () => {
+  const now = new Date("2026-10-30T10:00:00Z");
+  it("snapshots on change or after the gap", () => {
+    expect(shouldSnapshot(null, 50, now)).toBe(true);
+    expect(shouldSnapshot({ score: 50, createdAt: new Date("2026-10-30T09:00:00Z") }, 50, now)).toBe(false);
+    expect(shouldSnapshot({ score: 50, createdAt: new Date("2026-10-30T09:00:00Z") }, 51, now)).toBe(true);
+    expect(shouldSnapshot({ score: 50, createdAt: new Date("2026-10-30T03:00:00Z") }, 50, now)).toBe(true);
+  });
+  it("detects stale scans and formats age", () => {
+    expect(isStale(null, now)).toBe(true);
+    expect(isStale("2026-10-29T11:00:00Z", now)).toBe(false);
+    expect(isStale("2026-10-29T09:00:00Z", now)).toBe(true);
+    expect(timeAgo("2026-10-30T09:59:30Z", now)).toBe("just now");
+    expect(timeAgo("2026-10-30T09:45:00Z", now)).toBe("15 min ago");
+    expect(timeAgo("2026-10-30T07:00:00Z", now)).toBe("3 h ago");
+    expect(timeAgo("2026-10-27T10:00:00Z", now)).toBe("3 days ago");
+  });
+  it("draws a sparkline", () => {
+    expect(sparklinePoints([0, 100], 100, 20, 0)).toBe("0,20 100,0");
+    expect(sparklinePoints([50], 100, 20, 0)).toBe("50,10");
+    expect(sparklinePoints([])).toBe("");
+  });
+});

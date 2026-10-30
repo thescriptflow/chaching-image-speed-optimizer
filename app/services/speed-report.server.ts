@@ -1,11 +1,12 @@
 import db from "../db.server";
-import { auditImage, AUDIT_ROW_CAP, collectAudit, filenameOf, summarize, type AuditRow } from "../lib/audit";
+import { auditImage, AUDIT_ROW_CAP, collectAudit, filenameOf, summarize, type AuditRow, type AuditSummary } from "../lib/audit";
 import { planFix, type FixImageInput } from "../lib/audit-fix";
 import { IMAGE_STATUS, JOB_STATUS, JOB_TYPE } from "../lib/constants";
 import { startOptimizeJob } from "./jobs.server";
 import { GraphqlMediaGateway } from "./shopify/media-gateway.server";
 import { describeError } from "../lib/errors";
 import { envValue } from "./env-key.server";
+import { AUTO_RESCAN_HOURS, computeHealthScore, isStale, shouldSnapshot } from "../lib/health";
 import { parsePsi, pickPsiKey, PsiRateLimitError, psiRequestUrl, withPsiRetry } from "../lib/pagespeed";
 import { getSettings } from "./store.server";
 import { unauthenticated } from "../shopify.server";
@@ -38,6 +39,7 @@ export async function startAudit(shop: string) {
           finishedAt: new Date(),
         },
       });
+      await recordScoreSnapshot(shop).catch((err) => console.error("[speed-report] snapshot", err));
       console.log(`[speed-report] ${shop} audit done: ${res.imageCount} images, ${res.summary.flagged} flagged`);
     } catch (err) {
       console.error(`[speed-report] ${shop} audit failed`, err);
@@ -112,6 +114,7 @@ export async function startSpeedTests(shop: string, admin: AdminClient) {
       try {
         const r = await withPsiRetry(() => runPsi(row.url, key));
         await db.speedTest.update({ where: { id: row.id }, data: { ...r, status: "completed", finishedAt: new Date() } });
+        await recordScoreSnapshot(shop).catch(() => undefined);
         await db.shopSettings.update({ where: { shop }, data: { pagespeedLimitedAt: null } }).catch(() => undefined);
         console.log(`[speed-report] ${shop} ${row.pageType} score=${r.score} password=${r.passwordProtected}`);
       } catch (err) {
@@ -197,6 +200,7 @@ export async function reauditProducts(shop: string, admin: AdminClient, productI
     where: { id: run.id },
     data: { rows: JSON.stringify(rows), summary: JSON.stringify(summarize(rows, run.imageCount)), finishedAt: new Date() },
   });
+  await recordScoreSnapshot(shop).catch((err) => console.error("[speed-report] snapshot", err));
 }
 
 /** Products whose optimize jobs finished after the audit: re-audit them so fixed rows disappear. */
@@ -340,4 +344,40 @@ export async function recordProgress(shop: string, p: { alt?: number; renamed?: 
 /** Onboarding "See problems" step: the merchant opened a completed report. */
 export async function markReportSeen(shop: string) {
   await db.shopSettings.updateMany({ where: { shop, onboardingSeenAt: null }, data: { onboardingSeenAt: new Date() } });
+}
+
+/** Current health score from the latest completed audit + latest homepage PageSpeed score. */
+export async function currentHealth(shop: string) {
+  const [audit, home] = await Promise.all([
+    db.auditRun.findFirst({ where: { shop, status: "completed" }, orderBy: { createdAt: "desc" } }),
+    db.speedTest.findFirst({ where: { shop, pageType: "home", status: "completed", score: { not: null }, passwordProtected: false }, orderBy: { createdAt: "desc" } }),
+  ]);
+  const summary = audit ? (JSON.parse(audit.summary) as AuditSummary) : null;
+  return { audit, summary, health: computeHealthScore(summary, home?.score ?? null) };
+}
+
+/** Store a score history point when the score changed (or every few hours). */
+export async function recordScoreSnapshot(shop: string, now = new Date()) {
+  const { summary, health } = await currentHealth(shop);
+  if (!health) return null;
+  const last = await db.scoreSnapshot.findFirst({ where: { shop }, orderBy: { createdAt: "desc" } });
+  if (!shouldSnapshot(last, health.score, now)) return last;
+  return db.scoreSnapshot.create({
+    data: { shop, score: health.score, imageScore: health.imageScore, psiScore: health.psiScore, flagged: summary?.flagged ?? 0, images: summary?.images ?? 0, createdAt: now },
+  });
+}
+
+/**
+ * Keep the dashboard data fresh without a manual rescan: re-audit products touched by finished
+ * jobs, and start a background full scan when the last one is older than AUTO_RESCAN_HOURS.
+ */
+export async function autoRefresh(shop: string, admin: AdminClient) {
+  await refreshAuditAfterJobs(shop, admin).catch((err) => console.error("[speed-report] refresh after jobs failed", err));
+  const last = await db.auditRun.findFirst({ where: { shop }, orderBy: { createdAt: "desc" } });
+  if (last && last.status !== "running" && isStale(last.finishedAt ?? last.createdAt)) {
+    console.log(`[speed-report] ${shop} last scan is older than ${AUTO_RESCAN_HOURS} h; rescanning in the background`);
+    await startAudit(shop);
+    return true;
+  }
+  return false;
 }

@@ -228,6 +228,10 @@ function launch(
     try {
       const { admin } = await unauthenticated.admin(shop);
       await runJob({ jobId, type, deps: buildDeps(admin), reporter: jobReporter, items, settings });
+      // Keep the Speed report / health score in step with what the job changed.
+      const productIds = [...new Set(items.map((i) => i.image.productId))].slice(0, 250);
+      const { reauditProducts } = await import("./speed-report.server");
+      await reauditProducts(shop, admin, productIds).catch((err) => console.error("[jobs] re-audit after job failed", err));
     } catch (err) {
       await jobReporter
         .update(jobId, {
