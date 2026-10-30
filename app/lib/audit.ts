@@ -72,6 +72,8 @@ export function isMessyFilename(filename: string): boolean {
   if (base.length > MESSY_FILENAME_MAX) return true;
   if (/^(img|dsc|dscn|dcim|pxl|photo|image|screenshot|screen[ _-]?shot|whatsapp[ _-]?image|untitled)[\s_-]*\d*/i.test(base) && /\d/.test(base)) return true;
   if (/^[\d_\s-]+$/.test(base)) return true;
+  // Generic words alone, optionally numbered: img, image, images (1), download_2, file-3...
+  if (/^(img|image|images|photo|photos|pic|pics|picture|untitled|download|downloads|file|unnamed|new|copy|temp|test)[\s_()\d-]*$/i.test(base)) return true;
   if (/^[0-9a-f]{12,}$/i.test(base.replace(/[-_]/g, ""))) return true;
   if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(base)) return true;
   return false;

@@ -122,3 +122,32 @@ describe("Gemini key handling", () => {
     await expect(generateAltWithGemini("AQ.bad", "https://cdn/x.jpg", ctx, fake)).rejects.toThrow(/HTTP 400\): API key not valid\. Please pass a valid API key\./);
   });
 });
+
+import { saveSuggestions } from "./ai-alt.server";
+describe("saveSuggestions renames messy filenames for free", () => {
+  it("renames images_1_<uuid> from the new alt, keeps clean names, falls back to alt-only on rename error", async () => {
+    const mk = (mediaId: string, url: string) =>
+      db.altSuggestion.create({ data: { shop: "ren.myshopify.com", mediaId, productId: "p", productTitle: "Mug", imageUrl: url, status: "pending", newAlt: "Blue ceramic mug" } });
+    const a = await mk("m1", "https://cdn/files/images_1_bd8a88fb-d210-4955-b48b-e671f3424a13.jpg?v=1");
+    const b = await mk("m2", "https://cdn/files/blue-mug.jpg");
+    const c = await mk("m3", "https://cdn/files/IMG_1234.png");
+    const calls: Array<{ id: string; patch: { alt?: string; filename?: string } }> = [];
+    const gateway = {
+      updateMetadata: async (id: string, patch: { alt?: string; filename?: string }) => {
+        calls.push({ id, patch });
+        if (id === "m3" && patch.filename) throw new Error("Filename is invalid");
+      },
+    };
+    const before = await getCreditBalance("ren.myshopify.com", db);
+    const r = await saveSuggestions("ren.myshopify.com", null, [a, b, c].map((x) => ({ id: x.id, alt: "Blue ceramic mug" })), { gateway: gateway as never });
+    expect(r.saved).toBe(3);
+    expect(r.renamed).toEqual([{ from: "images_1_bd8a88fb-d210-4955-b48b-e671f3424a13.jpg", to: "blue-ceramic-mug-1.jpg" }]);
+    expect(r.renameErrors[0]).toMatch(/IMG_1234\.png: .*Filename is invalid/);
+    expect(calls.find((x) => x.id === "m2")!.patch).toEqual({ alt: "Blue ceramic mug" });
+    expect(calls.filter((x) => x.id === "m3").map((x) => x.patch)).toEqual([
+      { alt: "Blue ceramic mug", filename: "blue-ceramic-mug-2.png" },
+      { alt: "Blue ceramic mug" },
+    ]);
+    expect(await getCreditBalance("ren.myshopify.com", db)).toBe(before);
+  });
+});

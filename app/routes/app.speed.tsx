@@ -106,11 +106,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         const n = await discardSuggestions(shop, ids);
         return { ok: true, message: `Discarded ${n} suggestion(s).` };
       }
-      const r = await saveSuggestions(shop, admin, chosen);
+      // Rename messy filenames from the new alt text unless the merchant unticked it.
+      const renameMessy = form.get("renameSent") ? form.get("renameMessy") != null : true;
+      const r = await saveSuggestions(shop, admin, chosen, { renameMessy });
       await reauditProducts(shop, admin, r.productIds).catch(() => undefined);
       return {
-        ok: r.errors.length === 0,
-        message: `Saved alt text on ${r.saved} image(s).${r.errors.length ? ` Failed: ${r.errors.slice(0, 5).join("; ")}` : ""}`,
+        ok: r.errors.length === 0 && r.renameErrors.length === 0,
+        message:
+          `Saved alt text on ${r.saved} image(s).` +
+          (r.renamed.length ? ` Renamed messy filenames (free): ${r.renamed.map((x) => `${x.from} → ${x.to}`).join(", ")}.` : "") +
+          (r.renameErrors.length ? ` Could not rename: ${r.renameErrors.slice(0, 5).join("; ")}.` : "") +
+          (r.errors.length ? ` Failed: ${r.errors.slice(0, 5).join("; ")}` : ""),
       };
     }
     if (intent === "fix") {
@@ -377,6 +383,8 @@ export default function SpeedReport() {
                     </s-table-body>
                   </s-table>
                   <input type="hidden" name="intent" value="altSave" />
+                  <input type="hidden" name="renameSent" value="1" />
+                  <s-checkbox name="renameMessy" defaultChecked label="Also rename messy filenames (IMG_1234, images_1_…) from the new alt text (free)" />
                   <s-button type="submit" variant="primary" disabled={reviewable.length === 0} {...(pending === "altSave" ? { loading: true } : {})}>
                     Save {reviewable.length} alt text(s) to Shopify
                   </s-button>

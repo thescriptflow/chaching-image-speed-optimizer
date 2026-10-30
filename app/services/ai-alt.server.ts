@@ -18,7 +18,8 @@ import {
   parseOpenAiAlt,
   type AltContext,
 } from "../lib/ai-alt";
-import { isWeakAlt } from "../lib/audit";
+import { filenameOf, isMessyFilename, isWeakAlt } from "../lib/audit";
+import { seoFilenameFromText, uniqueName } from "../lib/audit-fix";
 import { CREDIT_REASON } from "../lib/constants";
 import { describeError } from "../lib/errors";
 import { renderAltText } from "../lib/templates";
@@ -274,8 +275,17 @@ export async function startAltGeneration(args: {
 }
 
 /** Save reviewed alt texts to Shopify (fileUpdate). Returns per-item results. */
-export async function saveSuggestions(shop: string, admin: AdminClient, items: Array<{ id: string; alt: string }>) {
-  const gateway = new GraphqlMediaGateway(admin);
+export async function saveSuggestions(
+  shop: string,
+  admin: AdminClient | null,
+  items: Array<{ id: string; alt: string }>,
+  opts: { renameMessy?: boolean; gateway?: Pick<GraphqlMediaGateway, "updateMetadata"> } = {},
+) {
+  const gateway = opts.gateway ?? new GraphqlMediaGateway(admin as AdminClient);
+  const perProduct = new Map<string, number>();
+  const used = new Set<string>();
+  const renamed: Array<{ from: string; to: string }> = [];
+  const renameErrors: string[] = [];
   const rows = await db.altSuggestion.findMany({
     where: { shop, id: { in: items.map((i) => i.id) }, status: ALT_STATUS.PENDING },
   });
@@ -286,8 +296,25 @@ export async function saveSuggestions(shop: string, admin: AdminClient, items: A
   for (const row of rows) {
     const alt = altById.get(row.id) || row.newAlt;
     if (!alt) continue;
+    // Free bonus: messy filenames (IMG_1234, images_1_<uuid>...) get an SEO name from the new alt.
+    const current = filenameOf(row.imageUrl);
+    let filename: string | undefined;
+    if (opts.renameMessy !== false && isMessyFilename(current)) {
+      const idx = (perProduct.get(row.productId) ?? 0) + 1;
+      perProduct.set(row.productId, idx);
+      const name = seoFilenameFromText(alt, idx, current);
+      if (name) filename = uniqueName(name, used);
+    }
     try {
-      await gateway.updateMetadata(row.mediaId, { alt });
+      try {
+        await gateway.updateMetadata(row.mediaId, filename ? { alt, filename } : { alt });
+        if (filename) renamed.push({ from: current, to: filename });
+      } catch (err) {
+        if (!filename) throw err;
+        // Rename refused: still save the alt text, report the rename problem.
+        await gateway.updateMetadata(row.mediaId, { alt });
+        renameErrors.push(`${current}: ${describeError(err)}`);
+      }
       await db.altSuggestion.update({ where: { id: row.id }, data: { status: ALT_STATUS.SAVED, newAlt: alt } });
       productIds.add(row.productId);
       saved++;
@@ -295,7 +322,7 @@ export async function saveSuggestions(shop: string, admin: AdminClient, items: A
       errors.push(`${row.productTitle}: ${describeError(err)}`);
     }
   }
-  return { saved, errors, productIds: [...productIds] };
+  return { saved, errors, productIds: [...productIds], renamed, renameErrors };
 }
 
 export async function discardSuggestions(shop: string, ids: string[]) {

@@ -1,5 +1,5 @@
 import db from "../db.server";
-import { auditImage, AUDIT_ROW_CAP, collectAudit, summarize, type AuditRow } from "../lib/audit";
+import { auditImage, AUDIT_ROW_CAP, collectAudit, filenameOf, summarize, type AuditRow } from "../lib/audit";
 import { planFix, type FixImageInput } from "../lib/audit-fix";
 import { IMAGE_STATUS, JOB_STATUS, JOB_TYPE } from "../lib/constants";
 import { startOptimizeJob } from "./jobs.server";
@@ -229,16 +229,30 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
   const images = await getProductImages(admin, productIds);
   const plan = planFix(toFixInputs(images), settings, { alsoForConverted: true });
   const gateway = new GraphqlMediaGateway(admin);
-  const outcomes = new Map<string, { title: string; meta: number; metaErr: string[]; convert: number; note?: string }>();
-  for (const id of productIds) outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], convert: 0 });
+  const outcomes = new Map<string, { title: string; meta: number; metaErr: string[]; renamed: string[]; convert: number; note?: string }>();
+  for (const id of productIds) outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], renamed: [], convert: 0 });
 
   for (const change of plan.metadata) {
     const o = outcomes.get(change.productId)!;
+    const from = images.find((i) => i.mediaId === change.mediaId);
+    const fromName = from ? filenameOf(from.url) : "image";
     try {
       await gateway.updateMetadata(change.mediaId, { alt: change.alt, filename: change.filename });
       o.meta++;
+      if (change.filename) o.renamed.push(`${fromName} → ${change.filename}`);
     } catch (err) {
-      o.metaErr.push(describeError(err));
+      if (change.filename) {
+        // Rename refused: report it per image, but still apply the alt text if any.
+        o.metaErr.push(`rename ${fromName} → ${change.filename} failed: ${describeError(err)}`);
+        if (change.alt) {
+          try {
+            await gateway.updateMetadata(change.mediaId, { alt: change.alt });
+            o.meta++;
+          } catch (err2) {
+            o.metaErr.push(`alt text for ${fromName}: ${describeError(err2)}`);
+          }
+        }
+      } else o.metaErr.push(`alt text for ${fromName}: ${describeError(err)}`);
     }
   }
 
@@ -281,8 +295,9 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     const parts: string[] = [];
     let tone: FixOutcome["tone"] = "success";
     if (o.meta) parts.push(`Alt text / filename fixed on ${o.meta} image(s) (free).`);
+    if (o.renamed.length) parts.push(`Renamed: ${o.renamed.join(", ")}.`);
     if (o.metaErr.length) {
-      parts.push(`Could not update alt/filename: ${o.metaErr[0]}`);
+      parts.push(`Problems: ${o.metaErr.join("; ")}`);
       tone = "critical";
     }
     if (o.convert) {

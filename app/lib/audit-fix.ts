@@ -1,6 +1,6 @@
 /** Plans the free (no-credit) part of a Speed-report fix: alt text and filename only. Pure. */
 import { auditImage, filenameOf, ISSUE, isMessyFilename, type AuditImageInput } from "./audit";
-import { renderAltText, renderFilename } from "./templates";
+import { renderAltText, renderFilename, slugify } from "./templates";
 
 export interface FixImageInput extends AuditImageInput {
   vendor: string;
@@ -28,9 +28,40 @@ export interface FixPlan {
   convert: FixImageInput[];
 }
 
-function extOf(filename: string): string {
+export function extOf(filename: string): string {
   const m = filename.match(/\.([a-z0-9]+)$/i);
   return (m?.[1] ?? "jpg").toLowerCase();
+}
+
+/** Max words-ish length of the alt-derived part of a filename. */
+const ALT_SLUG_MAX = 50;
+
+/**
+ * SEO filename from descriptive text (alt text or product title): slug cut at a word
+ * boundary, plus "-<index>" for uniqueness, keeping the original extension
+ * (Shopify's fileUpdate requires the extension to match the original).
+ * Returns null if the text gives no usable slug.
+ */
+export function seoFilenameFromText(text: string, index: number, currentFilename: string): string | null {
+  let slug = slugify(text, 200);
+  if (slug.length > ALT_SLUG_MAX) {
+    const cut = slug.slice(0, ALT_SLUG_MAX + 1);
+    slug = cut.includes("-") ? cut.slice(0, cut.lastIndexOf("-")) : cut.slice(0, ALT_SLUG_MAX);
+  }
+  if (!slug) return null;
+  const name = `${slug}-${index}.${extOf(currentFilename)}`;
+  return isMessyFilename(name) ? null : name;
+}
+
+/** Make `name` unique within `used` (lowercase set) by appending -2, -3... before the extension. */
+export function uniqueName(name: string, used: Set<string>): string {
+  const dot = name.lastIndexOf(".");
+  const base = name.slice(0, dot);
+  const ext = name.slice(dot);
+  let out = name;
+  for (let n = 2; used.has(out.toLowerCase()); n++) out = `${base}-${n}${ext}`;
+  used.add(out.toLowerCase());
+  return out;
 }
 
 /**
@@ -56,7 +87,11 @@ export function planFix(images: FixImageInput[], t: FixTemplates, opts: { alsoFo
     const current = filenameOf(img.url);
     if (isMessyFilename(current)) {
       const ext = extOf(current);
-      let name = renderFilename(t.filenameTemplate, ctx, { extension: ext, fallback: img.productTitle });
+      // Prefer the image's own descriptive alt text (e.g. saved AI alt) over the template.
+      const goodAlt = !change.alt && img.alt && !row.issues.includes(ISSUE.WEAK_ALT) ? img.alt : null;
+      let name =
+        (goodAlt && seoFilenameFromText(goodAlt, img.index, current)) ||
+        renderFilename(t.filenameTemplate, ctx, { extension: ext, fallback: img.productTitle });
       if (isMessyFilename(name)) name = renderFilename("{product_title}-{index}", ctx, { extension: ext, fallback: "product-image" });
       let n = 2;
       const base = name.replace(/\.[a-z0-9]+$/i, "");

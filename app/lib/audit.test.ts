@@ -222,3 +222,34 @@ describe("isPlausibleKey", () => {
     for (const k of ["", "   ", "AQ.Ab 12"]) expect(isPlausibleKey(k)).toBe(false);
   });
 });
+
+import { seoFilenameFromText, uniqueName } from "./audit-fix";
+describe("messy filename renaming", () => {
+  it("treats images_1_<uuid> as messy but a clean name + Shopify uuid as clean", () => {
+    expect(isMessyFilename("images_1_bd8a88fb-d210-4955-b48b-e671f3424a13.jpg")).toBe(true);
+    expect(isMessyFilename("IMG_1234.JPG")).toBe(true);
+    expect(isMessyFilename("img.png")).toBe(true);
+    expect(isMessyFilename("image.jpg")).toBe(true);
+    expect(isMessyFilename("blue-ceramic-mug_bd8a88fb-d210-4955-b48b-e671f3424a13.jpg")).toBe(false);
+  });
+  it("builds a slug from alt text, keeps the extension, adds an index", () => {
+    expect(seoFilenameFromText("Blue ceramic coffee mug on a wooden table", 1, "images_1_bd8a88fb-d210-4955-b48b-e671f3424a13.jpeg")).toBe(
+      "blue-ceramic-coffee-mug-on-a-wooden-table-1.jpeg",
+    );
+    const long = seoFilenameFromText("A very long description of a product photo that keeps going and going forever", 2, "x.png")!;
+    expect(long.endsWith("-2.png")).toBe(true);
+    expect(long.length).toBeLessThanOrEqual(58);
+    expect(seoFilenameFromText("!!!", 1, "x.jpg")).toBeNull();
+  });
+  it("dedupes names", () => {
+    const used = new Set<string>();
+    expect([uniqueName("a-1.jpg", used), uniqueName("a-1.jpg", used)]).toEqual(["a-1.jpg", "a-1-2.jpg"]);
+  });
+  it("planFix renames a messy file using the image's existing (AI) alt text", () => {
+    const plan = planFix(
+      [{ productId: "p", productTitle: "Blue Mug", mediaId: "m", url: "https://cdn/images_1_bd8a88fb-d210-4955-b48b-e671f3424a13.jpg?v=1", alt: "Blue ceramic mug with handle", width: 800, fileSize: 1000, mimeType: "image/webp", vendor: "", productType: "", index: 3 }],
+      { altTemplate: "{product_title}", filenameTemplate: "{product_title}-{index}" },
+    );
+    expect(plan.metadata).toEqual([{ mediaId: "m", productId: "p", filename: "blue-ceramic-mug-with-handle-3.jpg" }]);
+  });
+});
