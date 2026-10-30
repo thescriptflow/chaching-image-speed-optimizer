@@ -1,16 +1,8 @@
 /** Shared constants. Safe to import from both server and client code. */
 
+/** Name + legacy color aliases; real colors live in app/lib/theme.ts (monochrome). */
 export const BRAND = {
   name: "ChaChing Image Speed Optimizer",
-  teal: "#0F766E",
-  lime: "#A3E635",
-  ink: "#0B1F33",
-  /** "ChaChing" money palette */
-  green: "#16A34A",
-  greenSoft: "#DCFCE7",
-  gold: "#F5B400",
-  goldSoft: "#FEF3C7",
-  red: "#DC2626",
 } as const;
 
 export const IMAGE_STATUS = {

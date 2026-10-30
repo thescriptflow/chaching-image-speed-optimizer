@@ -1,3 +1,4 @@
+import { THEME } from "../lib/theme";
 import { BRAND } from "../lib/constants";
 import { LogoMark } from "./Brand";
 
@@ -6,8 +7,8 @@ export function BrandHeader({ subtitle }: { subtitle: string; hero?: boolean }) 
   return (
     <div
       style={{
-        background: `linear-gradient(120deg, ${BRAND.ink} 0%, ${BRAND.teal} 100%)`,
-        color: "#fff",
+        background: THEME.ink,
+        color: THEME.onInk,
         borderRadius: 12,
         padding: "14px 18px",
         marginBottom: 16,
@@ -19,7 +20,7 @@ export function BrandHeader({ subtitle }: { subtitle: string; hero?: boolean }) 
       <LogoMark size={40} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontWeight: 800, fontSize: 17, lineHeight: 1.2 }}>{BRAND.name}</div>
-        <div style={{ opacity: 0.9, fontSize: 13, marginTop: 2 }}>{subtitle}</div>
+        <div style={{ color: THEME.onInkMuted, fontSize: 13, marginTop: 2 }}>{subtitle}</div>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { THEME } from "../lib/theme";
 import { useEffect } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
@@ -161,15 +162,15 @@ function toneFor(status: string) {
 
 function FeatureCard({ icon, title, status, tone, text, href, cta }: { icon: string; title: string; status: string; tone: "success" | "info" | "warning" | "neutral"; text: string; href: string; cta: string }) {
   return (
-    <div style={{ background: "#fff", border: "1px solid #E5E7EB", borderRadius: 12, padding: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+    <div style={{ background: THEME.surface, border: `1px solid ${THEME.line}`, borderRadius: 12, padding: 16, display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-        <span style={{ fontWeight: 700, color: BRAND.ink }}>
+        <span style={{ fontWeight: 700, color: THEME.ink }}>
           <span aria-hidden="true">{icon} </span>
           {title}
         </span>
         <s-badge tone={tone}>{status}</s-badge>
       </div>
-      <div style={{ color: "#4B5563", fontSize: 13, flex: 1 }}>{text}</div>
+      <div style={{ color: THEME.muted, fontSize: 13, flex: 1 }}>{text}</div>
       <div>
         <s-button href={href}>{cta}</s-button>
       </div>
@@ -251,7 +252,10 @@ export default function Dashboard() {
           </div>
         ) : h ? (
           <div className="cc-hero">
-            <HealthRing score={h.score} tone={h.tone} label={h.label} />
+            <div style={{ display: "grid", justifyItems: "center", gap: 6 }}>
+              <HealthRing score={h.score} tone={h.tone} label={h.label} />
+              <s-badge tone={h.tone}>{h.label}</s-badge>
+            </div>
             <div style={{ flex: 1, minWidth: 240, display: "grid", gap: 8 }}>
               <s-heading>
                 {h.score >= 90 ? "Looking sharp! 🚀" : h.score >= 80 ? "Nice, just a few things left 👍" : h.score >= 50 ? "Room to grow 💡" : "Let's speed things up ⚡"}
@@ -325,8 +329,8 @@ export default function Dashboard() {
       {data.showOnboarding && !data.celebrate && (
         <s-section heading={`Get started: ${data.onboarding.done} of ${data.onboarding.total} done`}>
           <div role="progressbar" aria-valuemin={0} aria-valuemax={data.onboarding.total} aria-valuenow={data.onboarding.done} aria-label="Setup progress"
-            style={{ height: 8, background: "#E5E7EB", borderRadius: 8, overflow: "hidden", marginBottom: 12 }}>
-            <div style={{ height: "100%", width: `${(data.onboarding.done / data.onboarding.total) * 100}%`, background: BRAND.green, transition: "width 400ms" }} />
+            style={{ height: 8, background: THEME.line, borderRadius: 8, overflow: "hidden", marginBottom: 12 }}>
+            <div style={{ height: "100%", width: `${(data.onboarding.done / data.onboarding.total) * 100}%`, background: THEME.ink, transition: "width 400ms" }} />
           </div>
           <s-stack direction="block" gap="small-200">
             {data.onboarding.steps.map((st, i) => {
@@ -334,10 +338,10 @@ export default function Dashboard() {
               return (
                 <div key={st.key} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                   <span aria-hidden="true" style={{ width: 28, height: 28, borderRadius: "50%", display: "grid", placeItems: "center", fontWeight: 800,
-                    background: st.done ? BRAND.green : current ? BRAND.gold : "#E5E7EB", color: st.done ? "#fff" : BRAND.ink }}>
+                    background: st.done ? THEME.ink : current ? THEME.muted : THEME.line, color: st.done ? THEME.surface : THEME.ink }}>
                     {st.done ? "✓" : i + 1}
                   </span>
-                  <span style={{ flex: 1, textDecoration: st.done ? "line-through" : "none", color: st.done ? "#6B7280" : BRAND.ink }}>
+                  <span style={{ flex: 1, textDecoration: st.done ? "line-through" : "none", color: st.done ? THEME.subtle : THEME.ink }}>
                     {st.label}
                     <span className="sr-only">{st.done ? " (done)" : ""}</span>
                   </span>
@@ -356,17 +360,17 @@ export default function Dashboard() {
         ) : (
           <div className="cc-grid">
             <StatCard icon="💾" label="Saved" value={formatBytes(data.bytesSaved)} hint={savedPct > 0 ? `${savedPct}% smaller · ~${estimateSecondsSaved(data.bytesSaved)} s on 4G` : "Optimize images to start saving"} />
-            <StatCard icon="🖼️" label="Images optimized" value={data.lifetimeOptimized} hint={`${data.optimized} currently optimized`} accent={BRAND.teal} />
-            <StatCard icon="✍️" label="Alt texts written" value={data.results.altWritten} hint="By Fix and AI alt text" accent={BRAND.gold} />
-            <StatCard icon="🏷️" label="Files renamed" value={data.results.renamed} hint="Messy names → SEO names" accent={BRAND.lime} />
+            <StatCard icon="🖼️" label="Images optimized" value={data.lifetimeOptimized} hint={`${data.optimized} currently optimized`} accent={THEME.muted} />
+            <StatCard icon="✍️" label="Alt texts written" value={data.results.altWritten} hint="By Fix and AI alt text" accent={THEME.muted} />
+            <StatCard icon="🏷️" label="Files renamed" value={data.results.renamed} hint="Messy names → SEO names" accent={THEME.subtle} />
             <StatCard
               icon="⚡"
               label="Mobile speed score"
               value={data.results.latestScore ?? "–"}
               hint={scoreDelta == null ? "Run a speed test in the Speed report" : scoreDelta === 0 ? `Same as first test (${data.results.firstScore})` : `${scoreDelta > 0 ? "▲ +" : "▼ "}${scoreDelta} since first test (${data.results.firstScore})`}
-              accent={scoreDelta != null && scoreDelta < 0 ? BRAND.red : BRAND.green}
+              accent={scoreDelta != null && scoreDelta < 0 ? THEME.graphicLight : THEME.ink}
             />
-            <StatCard icon="🪙" label="Credits left" value={data.credits} hint="1 credit = 1 WebP conversion" accent={BRAND.gold} />
+            <StatCard icon="🪙" label="Credits left" value={data.credits} hint="1 credit = 1 WebP conversion" accent={THEME.muted} />
           </div>
         )}
 
