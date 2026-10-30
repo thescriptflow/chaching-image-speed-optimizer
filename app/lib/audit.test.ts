@@ -169,3 +169,48 @@ describe("AI alt text helpers", () => {
     expect(auditImage({ ...base, alt: "image" }).issues).toContain("weak-alt");
   });
 });
+
+import {
+  AiRateLimitError, describeGeminiError, geminiEndpoint, geminiRequestBody, parseGeminiAlt, parseRetryDelay, pickAiProvider, withAiRetry,
+} from "./ai-alt";
+
+describe("Gemini helpers", () => {
+  it("builds an inline-image request", () => {
+    const body = geminiRequestBody("QUJD", "image/jpeg", { productTitle: "Blue Mug", vendor: "Acme" });
+    expect(body.contents[0].parts[0]).toEqual({ inline_data: { mime_type: "image/jpeg", data: "QUJD" } });
+    expect(body.contents[0].parts[1].text).toContain("Blue Mug");
+    expect(geminiEndpoint()).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+  });
+  it("parses text and skips thought parts", () => {
+    const body = { candidates: [{ content: { parts: [{ text: "thinking...", thought: true }, { text: "Image of a blue mug." }] } }] };
+    expect(parseGeminiAlt(body)).toBe("A blue mug");
+    expect(() => parseGeminiAlt({ promptFeedback: { blockReason: "SAFETY" } })).toThrow(/blocked/);
+    expect(() => parseGeminiAlt({ candidates: [{ finishReason: "MAX_TOKENS" }] })).toThrow(/MAX_TOKENS/);
+  });
+  it("maps 429s to retryable errors with Google's retry hint", () => {
+    const body = { error: { message: "Quota exceeded for metric generate_content_free_tier_requests per minute", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "21s" }] } };
+    expect(parseRetryDelay(body)).toBe(21_000);
+    const e = describeGeminiError(429, body) as AiRateLimitError;
+    expect(e).toBeInstanceOf(AiRateLimitError);
+    expect(e.retryAfterMs).toBe(21_000);
+    expect(e.daily).toBe(false);
+    expect((describeGeminiError(429, { error: { message: "requests per day" } }) as AiRateLimitError).daily).toBe(true);
+    expect(describeGeminiError(400, { error: { message: "API key not valid" } }).message).toMatch(/not valid/);
+  });
+  it("retries rate limits with backoff, not daily limits", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    let n = 0;
+    expect(await withAiRetry(async () => { if (++n < 3) throw new AiRateLimitError("x", 21_000); return "ok"; }, [10, 30_000], sleep)).toBe("ok");
+    expect(waits).toEqual([21_000, 30_000]);
+    n = 0;
+    await expect(withAiRetry(async () => { n++; throw new AiRateLimitError("d", undefined, true); }, [1], sleep)).rejects.toThrow("d");
+    expect(n).toBe(1);
+  });
+  it("prefers Gemini, then OpenAI, then template", () => {
+    expect(pickAiProvider({ geminiEnv: "g", openaiShop: "o" })).toEqual({ provider: "gemini", key: "g", source: "env" });
+    expect(pickAiProvider({ geminiShop: "gs", geminiEnv: "g" })).toMatchObject({ key: "gs", source: "shop" });
+    expect(pickAiProvider({ openaiEnv: "o" })).toEqual({ provider: "openai", key: "o", source: "env" });
+    expect(pickAiProvider({ geminiShop: " " })).toEqual({ provider: "none" });
+  });
+});

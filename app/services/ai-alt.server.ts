@@ -2,6 +2,16 @@ import db from "../db.server";
 import {
   AI_ALT_BATCH,
   AI_ALT_CREDITS,
+  AI_ALT_DELAY_MS,
+  AiRateLimitError,
+  describeGeminiError,
+  geminiEndpoint,
+  geminiRequestBody,
+  parseGeminiAlt,
+  pickAiProvider,
+  sizedImageUrl,
+  withAiRetry,
+  type AiProvider,
   describeOpenAiError,
   openAiRequestBody,
   parseOpenAiAlt,
@@ -10,7 +20,6 @@ import {
 import { isWeakAlt } from "../lib/audit";
 import { CREDIT_REASON } from "../lib/constants";
 import { describeError } from "../lib/errors";
-import { pickPsiKey } from "../lib/pagespeed";
 import { renderAltText } from "../lib/templates";
 import { envValue } from "./env-key.server";
 import type { AdminClient } from "./shopify/graphql";
@@ -22,11 +31,6 @@ export function envOpenAiKey() {
   return envValue("OPENAI_API_KEY");
 }
 
-/** Per-shop key wins; otherwise the app owner's OPENAI_API_KEY. */
-export async function resolveOpenAiKey(shop: string) {
-  const s = await getSettings(shop);
-  return pickPsiKey(s.openaiApiKey, envOpenAiKey());
-}
 
 export async function generateAltWithOpenAi(
   apiKey: string,
@@ -42,9 +46,64 @@ export async function generateAltWithOpenAi(
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(describeOpenAiError(res.status, (body as { error?: { message?: string } } | null)?.error?.message));
+    const msg = (body as { error?: { message?: string } } | null)?.error?.message;
+    if (res.status === 429 && !/quota/i.test(msg ?? "")) throw new AiRateLimitError(describeOpenAiError(429, msg));
+    throw new Error(describeOpenAiError(res.status, msg));
   }
   return parseOpenAiAlt(body);
+}
+
+export function envGeminiKey() {
+  return envValue("GEMINI_API_KEY");
+}
+
+export type ResolvedProvider = ReturnType<typeof pickAiProvider>;
+
+/** Gemini (shop key, then GEMINI_API_KEY) first, then OpenAI, else template. */
+export async function resolveAiProvider(shop: string): Promise<ResolvedProvider> {
+  const s = await getSettings(shop);
+  return pickAiProvider({ geminiShop: s.geminiApiKey, geminiEnv: envGeminiKey(), openaiShop: s.openaiApiKey, openaiEnv: envOpenAiKey() });
+}
+
+/** Download the Shopify CDN image already resized to 512px and return base64. */
+export async function fetchImageBase64(imageUrl: string, fetchImpl: typeof fetch = fetch) {
+  const res = await fetchImpl(sizedImageUrl(imageUrl, 512), { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`Could not download the image (HTTP ${res.status})`);
+  let mimeType = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (!/^image\/(png|jpeg|webp|heic|heif)$/.test(mimeType)) mimeType = mimeType.startsWith("image/") ? mimeType : "image/jpeg";
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > 15 * 1024 * 1024) throw new Error("Image too large to send to Gemini");
+  return { data: buf.toString("base64"), mimeType };
+}
+
+export async function generateAltWithGemini(
+  apiKey: string,
+  imageUrl: string,
+  ctx: AltContext,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const img = await fetchImageBase64(imageUrl, fetchImpl);
+  const res = await fetchImpl(geminiEndpoint(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify(geminiRequestBody(img.data, img.mimeType, ctx)),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw describeGeminiError(res.status, body);
+  return parseGeminiAlt(body);
+}
+
+export async function generateAlt(
+  provider: { provider: AiProvider; key: string },
+  imageUrl: string,
+  ctx: AltContext,
+): Promise<string> {
+  return withAiRetry(() =>
+    provider.provider === "gemini"
+      ? generateAltWithGemini(provider.key, imageUrl, ctx)
+      : generateAltWithOpenAi(provider.key, imageUrl, ctx),
+  );
 }
 
 export const ALT_STATUS = {
@@ -56,11 +115,11 @@ export const ALT_STATUS = {
 } as const;
 
 export interface AltGenerationDeps {
-  generate: typeof generateAltWithOpenAi;
+  generate: typeof generateAlt;
   charge: typeof spendCreditsOnce;
 }
 
-const defaultDeps: AltGenerationDeps = { generate: generateAltWithOpenAi, charge: spendCreditsOnce };
+const defaultDeps: AltGenerationDeps = { generate: generateAlt, charge: spendCreditsOnce };
 
 /**
  * Generate one suggestion: charge only after a successful generation, once per
@@ -69,30 +128,32 @@ const defaultDeps: AltGenerationDeps = { generate: generateAltWithOpenAi, charge
 export async function processSuggestion(
   shop: string,
   id: string,
-  apiKey: string,
+  provider: { provider: AiProvider; key: string },
   ctx: AltContext,
   deps: AltGenerationDeps = defaultDeps,
-) {
+): Promise<"ok" | "failed" | "rate-limited" | "skipped"> {
   const row = await db.altSuggestion.findUnique({ where: { id } });
-  if (!row || row.status !== ALT_STATUS.GENERATING) return;
+  if (!row || row.status !== ALT_STATUS.GENERATING) return "skipped";
   if ((await getCreditBalance(shop)) < AI_ALT_CREDITS) {
     await db.altSuggestion.update({ where: { id }, data: { status: ALT_STATUS.FAILED, error: "Out of credits" } });
-    return;
+    return "failed";
   }
   try {
-    const alt = await deps.generate(apiKey, row.imageUrl, ctx);
+    const alt = await deps.generate(provider, row.imageUrl, ctx);
     const charged = await deps.charge({ shop, refKey: `ai-alt:${id}`, reason: CREDIT_REASON.AI_ALT, amount: AI_ALT_CREDITS });
     if (!charged) {
       const already = await db.creditLedger.findUnique({ where: { refKey: `ai-alt:${id}` } });
       if (!already) {
         await db.altSuggestion.update({ where: { id }, data: { status: ALT_STATUS.FAILED, error: "Out of credits" } });
-        return;
+        return "failed";
       }
     }
     await db.altSuggestion.update({ where: { id }, data: { status: ALT_STATUS.PENDING, newAlt: alt, charged: AI_ALT_CREDITS, error: null } });
+    return "ok";
   } catch (err) {
-    console.warn(`[ai-alt] ${shop} generation failed for ${row.mediaId}:`, describeError(err));
+    console.warn(`[ai-alt] ${shop} ${provider.provider} generation failed for ${row.mediaId}:`, describeError(err));
     await db.altSuggestion.update({ where: { id }, data: { status: ALT_STATUS.FAILED, error: describeError(err) } });
+    return err instanceof AiRateLimitError ? "rate-limited" : "failed";
   }
 }
 
@@ -109,10 +170,13 @@ export async function startAltGeneration(args: {
   mediaIds?: string[];
   includeGood?: boolean;
   deps?: AltGenerationDeps;
+  delayMs?: number;
 }) {
   const { shop, admin } = args;
   const settings = await getSettings(shop);
-  const { key, source } = pickPsiKey(settings.openaiApiKey, envOpenAiKey());
+  const ai = pickAiProvider({
+    geminiShop: settings.geminiApiKey, geminiEnv: envGeminiKey(), openaiShop: settings.openaiApiKey, openaiEnv: envOpenAiKey(),
+  });
   const images = await getProductImages(admin, args.productIds.slice(0, 250));
   const only = args.mediaIds?.length ? new Set(args.mediaIds) : null;
   const open = await db.altSuggestion.findMany({
@@ -131,10 +195,10 @@ export async function startAltGeneration(args: {
     .filter(({ img }) => args.includeGood || !img.alt?.trim() || isWeakAlt(img.alt));
 
   if (candidates.length === 0) {
-    return { mode: source === "none" ? "template" : "ai", created: 0, skippedForCredits: 0, alreadyQueued: busy.size > 0 } as const;
+    return { mode: ai.provider === "none" ? "template" : "ai", created: 0, skippedForCredits: 0, alreadyQueued: busy.size > 0 } as const;
   }
 
-  if (!key) {
+  if (ai.provider === "none") {
     for (const { img, index } of candidates.slice(0, 250)) {
       const ctx = { product_title: img.productTitle, vendor: img.vendor, product_type: img.productType, index };
       const alt = renderAltText(settings.altTemplate, ctx).trim() || img.productTitle;
@@ -157,23 +221,32 @@ export async function startAltGeneration(args: {
       row: await db.altSuggestion.create({
         data: {
           shop, mediaId: img.mediaId, productId: img.productId, productTitle: img.productTitle, imageUrl: img.url,
-          oldAlt: img.alt ?? "", source: "ai", status: ALT_STATUS.GENERATING,
+          oldAlt: img.alt ?? "", source: ai.provider, status: ALT_STATUS.GENERATING,
         },
       }),
       ctx: { productTitle: img.productTitle, vendor: img.vendor, productType: img.productType },
     });
   }
-  console.log(`[ai-alt] ${shop} generating ${rows.length} alt text(s) (key: ${source})`);
+  console.log(`[ai-alt] ${shop} generating ${rows.length} alt text(s) with ${ai.provider} (key: ${ai.source})`);
+  // One image at a time with a short pause: free tiers allow only a few requests per minute.
   void (async () => {
-    const queue = [...rows];
-    const worker = async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        await processSuggestion(shop, next.row.id, key, next.ctx, args.deps).catch((err) =>
-          console.error("[ai-alt] unexpected error", err),
-        );
+    for (let i = 0; i < rows.length; i++) {
+      const next = rows[i];
+      const r = await processSuggestion(shop, next.row.id, ai, next.ctx, args.deps).catch((err) => {
+        console.error("[ai-alt] unexpected error", err);
+        return "failed" as const;
+      });
+      if (r === "rate-limited") {
+        // Retries already waited; stop hammering the API and free the remaining rows (no charge).
+        const rest = rows.slice(i + 1).map((x) => x.row.id);
+        await db.altSuggestion.updateMany({
+          where: { id: { in: rest }, status: ALT_STATUS.GENERATING },
+          data: { status: ALT_STATUS.FAILED, error: "Stopped: AI rate limit reached. Try again later." },
+        });
+        break;
       }
-    };
-    await Promise.all([worker(), worker(), worker()]);
+      if (i < rows.length - 1) await new Promise((res) => setTimeout(res, args.delayMs ?? AI_ALT_DELAY_MS));
+    }
     console.log(`[ai-alt] ${shop} generation finished`);
   })();
   return {

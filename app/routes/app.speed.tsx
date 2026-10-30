@@ -7,8 +7,8 @@ import { AUDIT_ROW_CAP, estimateSecondsSaved, ISSUE_LABEL, type AuditRow, type A
 import { describeError } from "../lib/errors";
 import { formatBytes, percentSaved } from "../lib/format";
 import { PSI_KEY_URL, scoreTone } from "../lib/pagespeed";
-import { AI_ALT_BATCH, AI_ALT_CREDITS, AI_ALT_MAX_CHARS, OPENAI_KEY_URL } from "../lib/ai-alt";
-import { discardSuggestions, listOpenSuggestions, resolveOpenAiKey, saveSuggestions, startAltGeneration } from "../services/ai-alt.server";
+import { AI_ALT_BATCH, AI_ALT_CREDITS, AI_ALT_MAX_CHARS, GEMINI_KEY_URL } from "../lib/ai-alt";
+import { discardSuggestions, listOpenSuggestions, resolveAiProvider, saveSuggestions, startAltGeneration } from "../services/ai-alt.server";
 import { reauditProducts } from "../services/speed-report.server";
 import { authenticate } from "../shopify.server";
 import { JobStartError } from "../services/jobs.server";
@@ -23,12 +23,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const shop = session.shop;
   await refreshAuditAfterJobs(shop, admin).catch((err) => console.error("[speed-report] refresh after jobs failed", err));
   const [report, settings, credits, suggestions, aiKey] = await Promise.all([
-    getSpeedReport(shop), getSettings(shop), getCreditBalance(shop), listOpenSuggestions(shop), resolveOpenAiKey(shop),
+    getSpeedReport(shop), getSettings(shop), getCreditBalance(shop), listOpenSuggestions(shop), resolveAiProvider(shop),
   ]);
   const a = report.audit;
   return {
     credits,
-    aiKeySource: aiKey.source,
+    aiKeySource: aiKey.provider === "none" ? ("none" as const) : aiKey.source,
+    aiProvider: aiKey.provider,
     suggestions: suggestions.map((g) => ({
       id: g.id, productTitle: g.productTitle, imageUrl: g.imageUrl, oldAlt: g.oldAlt, newAlt: g.newAlt,
       source: g.source, status: g.status, error: g.error,
@@ -321,18 +322,21 @@ export default function SpeedReport() {
             {data.aiKeySource === "none" ? (
               <s-banner tone="info" heading="Turn on AI alt text">
                 <s-paragraph>
-                  Without an OpenAI key, suggestions use your alt text template (free). With a key, an AI looks at each photo and
-                  writes a description (up to {AI_ALT_MAX_CHARS} characters, using the product title and brand) for {AI_ALT_CREDITS} credit per image.
+                  Without an AI key, suggestions use your alt text template (free). With a free Google Gemini key, AI looks at each
+                  photo and writes a description (up to {AI_ALT_MAX_CHARS} characters, using the product title and brand) for{" "}
+                  {AI_ALT_CREDITS} app credit per image. Google's free tier costs you nothing.
                 </s-paragraph>
                 <s-ordered-list>
-                  <s-list-item>Open <s-link href={OPENAI_KEY_URL} target="_blank">platform.openai.com/api-keys</s-link>, sign in, click <s-text type="strong">Create new secret key</s-text> and copy it (starts with sk-). Your OpenAI account needs a little prepaid balance (Billing).</s-list-item>
-                  <s-list-item>Paste it in <s-link href="/app/settings">Settings &gt; OpenAI API key</s-link> and click Save key.</s-list-item>
+                  <s-list-item>Open <s-link href={GEMINI_KEY_URL} target="_blank">aistudio.google.com/apikey</s-link>, sign in with Google and click <s-text type="strong">Create API key</s-text>. Copy the key (starts with AIza).</s-list-item>
+                  <s-list-item>Paste it in <s-link href="/app/settings">Settings &gt; Gemini API key</s-link> and click Save key.</s-list-item>
                 </s-ordered-list>
+                <s-paragraph>An OpenAI key also works (optional, paid by OpenAI), but Gemini is used first when both are set.</s-paragraph>
               </s-banner>
             ) : (
               <s-paragraph>
-                AI writes alt text from the photo, product title and brand. {AI_ALT_CREDITS} credit per image, charged only when generation
-                succeeds. Nothing changes on your store until you click Save.
+                {data.aiProvider === "gemini" ? "Google Gemini" : "OpenAI"} writes alt text from the photo, product title and brand.{" "}
+                {AI_ALT_CREDITS} credit per image, charged only when generation succeeds. Images are done one at a time (a few seconds each)
+                to stay within free limits. Nothing changes on your store until you click Save.
               </s-paragraph>
             )}
             {altRunning && <s-banner tone="info"><s-paragraph>Generating alt text... this page updates by itself.</s-paragraph></s-banner>}
@@ -364,7 +368,7 @@ export default function SpeedReport() {
                               <>
                                 <input type="hidden" name="sid" value={g.id} />
                                 <s-text-field label="New alt text" labelAccessibilityVisibility="exclusive" name={`alt:${g.id}`} defaultValue={g.newAlt} />
-                                <s-text color="subdued">{g.source === "ai" ? "AI" : "Template"} · {g.newAlt.length} chars</s-text>
+                                <s-text color="subdued">{g.source === "gemini" ? "Gemini" : g.source === "openai" || g.source === "ai" ? "OpenAI" : "Template"} · {g.newAlt.length} chars</s-text>
                               </>
                             )}
                           </s-table-cell>

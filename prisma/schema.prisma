@@ -70,6 +70,8 @@ model ShopSettings {
   pagespeedLimitedAt DateTime?
   /// Optional OpenAI API key for AI alt text (overrides OPENAI_API_KEY).
   openaiApiKey     String   @default("")
+  /// Optional Google Gemini API key for AI alt text (overrides GEMINI_API_KEY; preferred over OpenAI).
+  geminiApiKey     String   @default("")
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
@@ -246,7 +248,7 @@ model AltSuggestion {
   imageUrl     String
   oldAlt       String    @default("")
   newAlt       String    @default("")
-  /// ai | template
+  /// gemini | openai | ai (legacy) | template
   source       String    @default("ai")
   /// generating | pending | saved | discarded | failed
   status       String    @default("generating")
