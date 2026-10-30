@@ -38,6 +38,7 @@ export const CREDIT_REASON = {
   REFUND: "refund",
   PURCHASE: "purchase",
   FREE_MONTHLY_TOPUP: "free_monthly_topup",
+  AI_ALT: "ai_alt",
 } as const;
 
 export const CREDIT_POOL = { FREE: "free", PAID: "paid" } as const;

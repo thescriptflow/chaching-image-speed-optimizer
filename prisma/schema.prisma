@@ -68,6 +68,8 @@ model ShopSettings {
   pagespeedApiKey  String   @default("")
   /// Last time Google answered 429 for this shop's speed test.
   pagespeedLimitedAt DateTime?
+  /// Optional OpenAI API key for AI alt text (overrides OPENAI_API_KEY).
+  openaiApiKey     String   @default("")
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
@@ -232,4 +234,27 @@ model SpeedTest {
   finishedAt        DateTime?
 
   @@index([shop, createdAt])
+}
+
+/// AI (or template) alt text waiting for review on the Speed report.
+model AltSuggestion {
+  id           String    @id @default(cuid())
+  shop         String
+  mediaId      String
+  productId    String
+  productTitle String
+  imageUrl     String
+  oldAlt       String    @default("")
+  newAlt       String    @default("")
+  /// ai | template
+  source       String    @default("ai")
+  /// generating | pending | saved | discarded | failed
+  status       String    @default("generating")
+  error        String?
+  /// Credits charged for this generation (0 for template / failures).
+  charged      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([shop, status])
 }

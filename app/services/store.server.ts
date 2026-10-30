@@ -100,6 +100,31 @@ export async function spendOneCredit(shop: string, imageId: string | null, jobId
 }
 
 /**
+ * Spend credits exactly once for `refKey` (free pool first). Returns false if
+ * this refKey was already charged or the balance is too low.
+ */
+export async function spendCreditsOnce(
+  args: { shop: string; refKey: string; reason: string; amount?: number; imageId?: string | null },
+  db: Db = prismaDefault,
+): Promise<boolean> {
+  const amount = args.amount ?? 1;
+  if ((await getCreditBalance(args.shop, db)) < amount) return false;
+  const free = await poolBalance(args.shop, CREDIT_POOL.FREE, db);
+  try {
+    await db.creditLedger.create({
+      data: {
+        shop: args.shop, delta: -amount, reason: args.reason, refKey: args.refKey, imageId: args.imageId ?? null,
+        pool: free >= amount ? CREDIT_POOL.FREE : CREDIT_POOL.PAID,
+      },
+    });
+    return true;
+  } catch (err) {
+    if (isUniqueViolation(err)) return false;
+    throw err;
+  }
+}
+
+/**
  * Add purchased credits for a charge exactly once. Returns true if credits
  * were added now, false if this charge was already credited.
  */

@@ -5,9 +5,8 @@ import { IMAGE_STATUS, JOB_STATUS, JOB_TYPE } from "../lib/constants";
 import { startOptimizeJob } from "./jobs.server";
 import { GraphqlMediaGateway } from "./shopify/media-gateway.server";
 import { describeError } from "../lib/errors";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parsePsi, pickPsiKey, PsiRateLimitError, psiRequestUrl, readDotenvValue, withPsiRetry } from "../lib/pagespeed";
+import { envValue } from "./env-key.server";
+import { parsePsi, pickPsiKey, PsiRateLimitError, psiRequestUrl, withPsiRetry } from "../lib/pagespeed";
 import { getSettings } from "./store.server";
 import { unauthenticated } from "../shopify.server";
 import { gql, type AdminClient } from "./shopify/graphql";
@@ -67,19 +66,9 @@ export async function getStorefrontUrls(admin: AdminClient): Promise<{ home: str
   return { home, product: handle ? `${home}/products/${handle}` : null };
 }
 
-let dotenvCache: { key?: string } | null = null;
 /** PAGESPEED_API_KEY from the environment, or from .env in the project folder (dev). */
 export function envPsiKey(): string | undefined {
-  if (process.env.PAGESPEED_API_KEY?.trim()) return process.env.PAGESPEED_API_KEY.trim();
-  if (process.env.NODE_ENV === "production") return undefined;
-  if (!dotenvCache) {
-    try {
-      dotenvCache = { key: readDotenvValue(readFileSync(join(process.cwd(), ".env"), "utf8"), "PAGESPEED_API_KEY") };
-    } catch {
-      dotenvCache = {};
-    }
-  }
-  return dotenvCache.key;
+  return envValue("PAGESPEED_API_KEY");
 }
 
 export async function resolvePsiKey(shop: string) {

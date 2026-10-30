@@ -49,7 +49,7 @@ export function planFix(images: FixImageInput[], t: FixTemplates, opts: { alsoFo
     if (needsConvert && !opts.alsoForConverted) continue;
     const ctx = { product_title: img.productTitle, vendor: img.vendor, product_type: img.productType, index: img.index };
     const change: MetadataChange = { mediaId: img.mediaId, productId: img.productId };
-    if (row.issues.includes(ISSUE.MISSING_ALT)) {
+    if (row.issues.includes(ISSUE.MISSING_ALT) || row.issues.includes(ISSUE.WEAK_ALT)) {
       const alt = renderAltText(t.altTemplate, ctx).trim() || img.productTitle.trim();
       if (alt) change.alt = alt;
     }

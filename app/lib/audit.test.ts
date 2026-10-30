@@ -140,3 +140,32 @@ describe("pagespeed key helpers", () => {
     expect(await withPsiRetry(async () => { if (++n < 2) throw new PsiRateLimitError(); return "ok"; }, [1], sleep)).toBe("ok");
   });
 });
+
+import { buildAltPrompt, cleanAltText, describeOpenAiError, openAiRequestBody, parseOpenAiAlt } from "./ai-alt";
+import { isWeakAlt } from "./audit";
+
+describe("AI alt text helpers", () => {
+  it("cleans model output", () => {
+    expect(cleanAltText('"Image of a blue ceramic mug on a table."')).toBe("A blue ceramic mug on a table");
+    expect(cleanAltText("Alt text: photo of red sneakers")).toBe("Red sneakers");
+    const long = cleanAltText("word ".repeat(60));
+    expect(long.length).toBeLessThanOrEqual(125);
+    expect(long.endsWith(" ")).toBe(false);
+  });
+  it("parses the OpenAI response", () => {
+    expect(parseOpenAiAlt({ choices: [{ message: { content: " Blue mug " } }] })).toBe("Blue mug");
+    expect(() => parseOpenAiAlt({ choices: [] })).toThrow();
+  });
+  it("builds a vision request with context", () => {
+    const body = openAiRequestBody("https://cdn/x.jpg?v=1", { productTitle: "Blue Mug", vendor: "Acme" });
+    expect(body.model).toBe("gpt-4o-mini");
+    expect(JSON.stringify(body)).toContain("https://cdn/x.jpg?v=1&width=512");
+    expect(buildAltPrompt({ productTitle: "Blue Mug", vendor: "Acme" })).toMatch(/Blue Mug.*Acme.*125/);
+    expect(describeOpenAiError(401)).toMatch(/not valid/);
+  });
+  it("detects weak alt text", () => {
+    for (const a of ["img", "Image", "photo 2", "IMG_1234.jpg", "Image of a mug", "product"]) expect(isWeakAlt(a)).toBe(true);
+    for (const a of ["", null, "Blue mug", "Blue ceramic mug - Acme"]) expect(isWeakAlt(a)).toBe(false);
+    expect(auditImage({ ...base, alt: "image" }).issues).toContain("weak-alt");
+  });
+});

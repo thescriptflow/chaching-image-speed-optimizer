@@ -8,6 +8,8 @@ import { previewTemplates, TEMPLATE_VARIABLES } from "../lib/templates";
 import { authenticate } from "../shopify.server";
 import { getSettings, saveSettings } from "../services/store.server";
 import { envPsiKey } from "../services/speed-report.server";
+import { envOpenAiKey } from "../services/ai-alt.server";
+import { AI_ALT_CREDITS, OPENAI_KEY_URL } from "../lib/ai-alt";
 import { maskKey, PSI_KEY_URL } from "../lib/pagespeed";
 import db from "../db.server";
 import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
@@ -27,22 +29,35 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     maxDimension: s.maxDimension,
     psiKeyMasked: s.pagespeedApiKey ? maskKey(s.pagespeedApiKey) : "",
     psiEnvKey: !!envPsiKey(),
+    aiKeyMasked: s.openaiApiKey ? maskKey(s.openaiApiKey) : "",
+    aiEnvKey: !!envOpenAiKey(),
   };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
   const form = await request.formData();
+  if (form.get("intent") === "aiKey") {
+    const key = String(form.get("openaiApiKey") ?? "").trim();
+    const clear = form.get("clear") === "1";
+    if (!clear && !/^sk-[A-Za-z0-9_-]{20,}$/.test(key)) {
+      return { ok: false as const, psi: "ai" as string, errors: { openaiApiKey: "That doesn't look like an OpenAI secret key (it starts with sk-)." } as Record<string, string> };
+    }
+    await getSettings(session.shop);
+    await db.shopSettings.update({ where: { shop: session.shop }, data: { openaiApiKey: clear ? "" : key } });
+    console.log(`[settings] ${session.shop} OpenAI key ${clear ? "removed" : "saved"}`);
+    return { ok: true as const, psi: "ai" as string, errors: {} as Record<string, string> };
+  }
   if (form.get("intent") === "psiKey") {
     const key = String(form.get("pagespeedApiKey") ?? "").trim();
     const clear = form.get("clear") === "1";
     if (!clear && !/^[A-Za-z0-9_-]{20,60}$/.test(key)) {
-      return { ok: false as const, psi: true as const, errors: { pagespeedApiKey: "That doesn't look like a Google API key (it usually starts with AIza and is 39 characters)." } as Record<string, string> };
+      return { ok: false as const, psi: "psi" as string, errors: { pagespeedApiKey: "That doesn't look like a Google API key (it usually starts with AIza and is 39 characters)." } as Record<string, string> };
     }
     await getSettings(session.shop);
     await db.shopSettings.update({ where: { shop: session.shop }, data: { pagespeedApiKey: clear ? "" : key, pagespeedLimitedAt: null } });
     console.log(`[settings] ${session.shop} PageSpeed key ${clear ? "removed" : "saved"}`);
-    return { ok: true as const, psi: true as const, errors: {} as Record<string, string> };
+    return { ok: true as const, psi: "psi" as string, errors: {} as Record<string, string> };
   }
   console.log(`[settings] save request from ${session.shop}: fields=${[...form.keys()].join(",")} autoOptimize=${form.get("autoOptimize")}`);
   const parsed = parseSettingsForm(form);
@@ -61,7 +76,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export default function Settings() {
   const s = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
-  const psiResult = actionData && "psi" in actionData ? actionData : undefined;
+  const psiResult = actionData && "psi" in actionData && actionData.psi === "psi" ? actionData : undefined;
+  const aiResult = actionData && "psi" in actionData && actionData.psi === "ai" ? actionData : undefined;
   const result = actionData && !("psi" in actionData) ? actionData : undefined;
   const navigation = useNavigation();
   const saving = navigation.state === "submitting";
@@ -223,6 +239,43 @@ export default function Settings() {
         {s.psiKeyMasked && (
           <Form method="post">
             <input type="hidden" name="intent" value="psiKey" />
+            <input type="hidden" name="clear" value="1" />
+            <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
+          </Form>
+        )}
+      </s-section>
+
+      <s-section heading="OpenAI API key (for AI alt text)">
+        <Form method="post">
+          <input type="hidden" name="intent" value="aiKey" />
+          <s-stack direction="block" gap="base">
+            <s-paragraph>
+              With a key, the Speed report can write alt text by looking at each photo ({AI_ALT_CREDITS} credit per image). Create a
+              key at <s-link href={OPENAI_KEY_URL} target="_blank">platform.openai.com/api-keys</s-link> (click{" "}
+              <s-text type="strong">Create new secret key</s-text>). OpenAI bills your OpenAI account separately (well under 1 cent per image with gpt-4o-mini).
+              Without a key, alt text suggestions use your template.
+            </s-paragraph>
+            <s-text color="subdued">
+              {s.aiKeyMasked
+                ? `Current key: ${s.aiKeyMasked}`
+                : s.aiEnvKey
+                  ? "Using the app's built-in key. Paste your own to override it."
+                  : "No key set."}
+            </s-text>
+            <s-text-field
+              label="OpenAI API key"
+              name="openaiApiKey"
+              placeholder="sk-..."
+              autocomplete="off"
+              {...(aiResult?.errors?.openaiApiKey ? { error: aiResult.errors.openaiApiKey } : {})}
+            />
+            {aiResult?.ok && <s-banner tone="success"><s-paragraph>OpenAI key saved.</s-paragraph></s-banner>}
+            <s-button type="submit" variant="primary">Save key</s-button>
+          </s-stack>
+        </Form>
+        {s.aiKeyMasked && (
+          <Form method="post">
+            <input type="hidden" name="intent" value="aiKey" />
             <input type="hidden" name="clear" value="1" />
             <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
           </Form>
