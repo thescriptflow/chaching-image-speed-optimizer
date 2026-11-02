@@ -1,6 +1,4 @@
-# ChaChing Image & Speed Optimizer
-
-> App Store listing names are limited to 30 characters; "ChaChing Image & Speed Optimizer" is 32, so use a shorter listing name (e.g. "ChaChing Image & Speed") when submitting.
+# ChaChing Image Optimizer
 
 A public Shopify app for bulk image compression, JPG/PNG → WebP conversion, and image SEO (alt text + filename templates), with safe backups and one-click restore.
 

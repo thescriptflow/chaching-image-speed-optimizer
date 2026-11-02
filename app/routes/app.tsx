@@ -49,7 +49,7 @@ export function ErrorBoundary() {
   const message = error instanceof Error ? `${error.message}\n\n${error.stack ?? ""}` : JSON.stringify(error);
   return (
     <div style={{ padding: 24, fontFamily: "sans-serif" }}>
-      <h1 style={{ color: "#b00020" }}>ChaChing Image & Speed Optimizer hit an error</h1>
+      <h1 style={{ color: "#b00020" }}>ChaChing Image Optimizer hit an error</h1>
       <p>Please send this message to support:</p>
       <pre style={{ whiteSpace: "pre-wrap", background: "#f6f6f7", padding: 12 }}>{message}</pre>
     </div>
