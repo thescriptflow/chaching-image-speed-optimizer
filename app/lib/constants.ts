@@ -2,7 +2,7 @@
 
 /** Name + legacy color aliases; real colors live in app/lib/theme.ts (monochrome). */
 export const BRAND = {
-  name: "ChaChing Image Speed Optimizer",
+  name: "ChaChing Image & Speed Optimizer",
 } as const;
 
 export const IMAGE_STATUS = {

@@ -1,4 +1,4 @@
-> App name: **ChaChing Image Speed Optimizer** (final working name; earlier candidates listed in section 6 are superseded).
+> App name: **ChaChing Image & Speed Optimizer** (final working name; earlier candidates listed in section 6 are superseded).
 
 # Plan: WebP Image Optimizer + Speed SEO style Shopify app (original product)
 Reference: https://apps.shopify.com/webp-image (dev: Hessyo, launched Apr 2025, "Built for Shopify", 4.7 stars / 15 reviews, free plan). Original code, copy, design and assets only.

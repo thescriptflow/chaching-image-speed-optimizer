@@ -35,7 +35,7 @@ model Session {
 }
 
 // ---------------------------------------------------------------------------
-// ChaChing Image Speed Optimizer
+// ChaChing Image & Speed Optimizer
 //
 // Notes on portability: the schema avoids enums and database-specific types so
 // the same models work on SQLite (dev) and PostgreSQL (production). To move to
