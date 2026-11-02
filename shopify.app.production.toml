@@ -1,7 +1,7 @@
 # PRODUCTION config (Railway). Deploy with: npx shopify app deploy --config production
 # 1) client_id: the Client ID of your PRODUCTION Partner app (not the dev one).
 # 2) Replace YOUR-APP.up.railway.app with your Railway domain (both places below).
-name = "ChaChing Image & Speed Optimizer"
+name = "ChaChing Image & Speed"
 client_id = "PASTE_PRODUCTION_CLIENT_ID"
 application_url = "https://YOUR-APP.up.railway.app"
 embedded = true
