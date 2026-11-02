@@ -21,22 +21,27 @@ type Db = PrismaClient;
 export async function getSettings(shop: string, db: Db = prismaDefault) {
   const existing = await db.shopSettings.findUnique({ where: { shop } });
   if (existing) return existing;
-  return db.$transaction(async (tx) => {
-    const created = await tx.shopSettings.upsert({
-      where: { shop },
-      create: { shop, ...DEFAULT_SETTINGS, freePeriod: monthKey(new Date()) },
-      update: {},
-    });
-    const grants = await tx.creditLedger.count({
-      where: { shop, reason: CREDIT_REASON.FREE_TIER_GRANT },
-    });
-    if (grants === 0) {
-      await tx.creditLedger.create({
-        data: { shop, delta: FREE_TIER_CREDITS, reason: CREDIT_REASON.FREE_TIER_GRANT },
+  // Concurrent first loads (embedded app fires several requests at once) used to race on
+  // upsert -> P2002. INSERT ... ON CONFLICT DO NOTHING is atomic; only the request that
+  // actually inserted the row grants the free-tier credits.
+  try {
+    await db.$transaction(async (tx) => {
+      const { count } = await tx.shopSettings.createMany({
+        data: [{ shop, ...DEFAULT_SETTINGS, freePeriod: monthKey(new Date()) }],
+        skipDuplicates: true,
       });
-    }
-    return created;
-  });
+      if (count === 0) return;
+      const grants = await tx.creditLedger.count({ where: { shop, reason: CREDIT_REASON.FREE_TIER_GRANT } });
+      if (grants === 0) {
+        await tx.creditLedger.create({
+          data: { shop, delta: FREE_TIER_CREDITS, reason: CREDIT_REASON.FREE_TIER_GRANT },
+        });
+      }
+    });
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+  }
+  return db.shopSettings.findUniqueOrThrow({ where: { shop } });
 }
 
 export async function saveSettings(shop: string, input: SettingsInput, db: Db = prismaDefault) {

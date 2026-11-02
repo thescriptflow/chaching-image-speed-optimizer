@@ -35,6 +35,13 @@ const img = (n: number, over: Partial<ProductImage> = {}): ProductImage => ({
 });
 
 describe.runIf(hasTestDb)("store", () => {
+  it("survives concurrent first loads for the same shop (no P2002) and grants credits once", async () => {
+    const shop = "race.myshopify.com";
+    const rows = await Promise.all(Array.from({ length: 8 }, () => getSettings(shop, db)));
+    expect(new Set(rows.map((r) => r.id)).size).toBe(1);
+    expect(await db.creditLedger.count({ where: { shop } })).toBe(1);
+  });
+
   it("creates default settings once and grants free-tier credits once", async () => {
     const a = await getSettings(SHOP, db);
     const b = await getSettings(SHOP, db);
