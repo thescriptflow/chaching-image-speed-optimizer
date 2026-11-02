@@ -8,9 +8,10 @@ generator client {
 // Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
 // enough when changing adapters.
 // See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+// PostgreSQL everywhere (Railway in production; a Railway "dev" Postgres or any Postgres locally).
 datasource db {
-  provider = "sqlite"
-  url      = "file:dev.sqlite"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model Session {
@@ -31,4 +32,253 @@ model Session {
   emailVerified Boolean?  @default(false)
   refreshToken        String?
   refreshTokenExpires DateTime?
+}
+
+// ---------------------------------------------------------------------------
+// ChaChing Image Speed Optimizer
+//
+// Notes on portability: the schema avoids enums and database-specific types so
+// the same models work on SQLite (dev) and PostgreSQL (production). To move to
+// Postgres, change `provider`/`url` above and regenerate the migrations.
+// Status values are plain strings; see app/lib/constants.ts for the allowed set.
+// ---------------------------------------------------------------------------
+
+/// Per-shop configuration.
+model ShopSettings {
+  id               String   @id @default(cuid())
+  shop             String   @unique
+  /// WebP quality 1-100.
+  quality          Int      @default(80)
+  /// Lossless WebP (ignores quality).
+  lossless         Boolean  @default(false)
+  /// Placeholder: automatic optimisation of new/updated products (not wired yet).
+  autoOptimize     Boolean  @default(false)
+  /// Rewrite alt text with the template when optimising.
+  applyAltText     Boolean  @default(false)
+  /// Rename files with the template when optimising.
+  applyFilename    Boolean  @default(false)
+  altTemplate      String   @default("{product_title} - {vendor}")
+  filenameTemplate String   @default("{product_title}-{index}")
+  /// Images smaller than this (bytes) are skipped.
+  minBytes         Int      @default(10240)
+  /// Longest side cap in pixels; 0 disables resizing.
+  maxDimension     Int      @default(0)
+  /// Month (YYYY-MM, UTC) the free credits were last topped up to the monthly allowance.
+  freePeriod       String   @default("")
+  /// Optional Google PageSpeed Insights API key (overrides PAGESPEED_API_KEY).
+  pagespeedApiKey  String   @default("")
+  /// Last time Google answered 429 for this shop's speed test.
+  pagespeedLimitedAt DateTime?
+  /// Optional OpenAI API key for AI alt text (overrides OPENAI_API_KEY).
+  openaiApiKey     String   @default("")
+  /// Optional Google Gemini API key for AI alt text (overrides GEMINI_API_KEY; preferred over OpenAI).
+  geminiApiKey     String   @default("")
+  /// Onboarding checklist: Scan -> See problems -> Fix.
+  onboardingSeenAt       DateTime?
+  onboardingFixedAt      DateTime?
+  onboardingCelebratedAt DateTime?
+  /// Lifetime counters for the dashboard results.
+  altWrittenCount  Int      @default(0)
+  renamedCount     Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+/// One product image (Shopify MediaImage) known to the app.
+model ImageRecord {
+  id               String    @id @default(cuid())
+  shop             String
+  productId        String
+  /// Current media GID. Updated to the new media after a successful swap.
+  mediaId          String
+  /// Media GID before the first optimisation (kept for audit/restore).
+  originalMediaId  String?
+  productTitle     String    @default("")
+  position         Int       @default(0)
+  originalUrl      String
+  optimizedUrl     String?
+  mimeType         String?
+  width            Int?
+  height           Int?
+  /// pending | skipped | optimizing | optimized | failed | restored
+  status           String    @default("pending")
+  skipReason       String?
+  error            String?
+  originalBytes    Int?
+  optimizedBytes   Int?
+  /// Storage key of the backed-up original (null until backed up).
+  backupKey        String?
+  originalAlt      String?
+  originalFilename String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  backups          Backup[]
+
+  @@unique([shop, mediaId])
+  @@index([shop, status])
+  @@index([shop, productId])
+}
+
+/// A scan/optimize/restore run.
+model Job {
+  id         String    @id @default(cuid())
+  shop       String
+  /// optimize | restore
+  type       String
+  /// queued | running | completed | failed
+  status     String    @default("queued")
+  testMode   Boolean   @default(false)
+  total      Int       @default(0)
+  processed  Int       @default(0)
+  succeeded  Int       @default(0)
+  skipped    Int       @default(0)
+  failed     Int       @default(0)
+  /// JSON-encoded job parameters (quality, product ids, ...).
+  params     String    @default("{}")
+  error      String?
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  @@index([shop, createdAt])
+}
+
+/// Append-only ledger of credit grants and usage. Balance = SUM(delta).
+model CreditLedger {
+  id        String   @id @default(cuid())
+  shop      String
+  /// Positive = grant/purchase, negative = usage.
+  delta     Int
+  /// free_tier_grant | optimize | refund | purchase
+  reason    String
+  /// free | paid. Usage draws from free first; purchased credits never expire.
+  pool      String   @default("free")
+  /// Idempotency key (e.g. purchase:<chargeGid>, free:<shop>:<YYYY-MM>).
+  refKey    String?  @unique
+  jobId     String?
+  imageId   String?
+  createdAt DateTime @default(now())
+
+  @@index([shop])
+}
+
+/// Metadata for one backed-up original. The bytes live in the backup driver.
+model Backup {
+  id          String      @id @default(cuid())
+  shop        String
+  imageId     String
+  image       ImageRecord @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  /// Driver name: local | s3
+  driver      String      @default("local")
+  key         String
+  bytes       Int
+  mimeType    String
+  filename    String
+  alt         String?
+  sha256      String
+  createdAt   DateTime    @default(now())
+  restoredAt  DateTime?
+
+  @@index([shop])
+  @@index([imageId])
+}
+
+/// One-time credit pack purchase (appPurchaseOneTimeCreate).
+model Purchase {
+  id          String    @id @default(cuid())
+  shop        String
+  /// AppPurchaseOneTime GID.
+  chargeId    String    @unique
+  plan        String
+  credits     Int
+  /// USD
+  price       Float
+  /// PENDING | ACTIVE | DECLINED | EXPIRED
+  status      String    @default("PENDING")
+  test        Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  activatedAt DateTime?
+
+  @@index([shop, createdAt])
+}
+
+/// One run of the image SEO/weight audit (Speed report).
+model AuditRun {
+  id           String    @id @default(cuid())
+  shop         String
+  /// running | completed | failed
+  status       String    @default("running")
+  productCount Int       @default(0)
+  imageCount   Int       @default(0)
+  totalBytes   Int       @default(0)
+  /// JSON: issue counts
+  summary      String    @default("{}")
+  /// JSON: flagged image rows (capped)
+  rows         String    @default("[]")
+  error        String?
+  createdAt    DateTime  @default(now())
+  finishedAt   DateTime?
+
+  @@index([shop, createdAt])
+}
+
+/// One Google PageSpeed Insights run (mobile).
+model SpeedTest {
+  id                String    @id @default(cuid())
+  shop              String
+  url               String
+  /// home | product
+  pageType          String    @default("home")
+  /// running | completed | failed
+  status            String    @default("running")
+  score             Int?
+  lcpMs             Int?
+  fcpMs             Int?
+  tbtMs             Int?
+  cls               Float?
+  speedIndexMs      Int?
+  passwordProtected Boolean   @default(false)
+  finalUrl          String?
+  error             String?
+  createdAt         DateTime  @default(now())
+  finishedAt        DateTime?
+
+  @@index([shop, createdAt])
+}
+
+/// AI (or template) alt text waiting for review on the Speed report.
+model AltSuggestion {
+  id           String    @id @default(cuid())
+  shop         String
+  mediaId      String
+  productId    String
+  productTitle String
+  imageUrl     String
+  oldAlt       String    @default("")
+  newAlt       String    @default("")
+  /// gemini | openai | ai (legacy) | template
+  source       String    @default("ai")
+  /// generating | pending | saved | discarded | failed
+  status       String    @default("generating")
+  error        String?
+  /// Credits charged for this generation (0 for template / failures).
+  charged      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([shop, status])
+}
+
+/// Store health score history (one row per change, at most hourly when unchanged).
+model ScoreSnapshot {
+  id         String   @id @default(cuid())
+  shop       String
+  score      Int
+  imageScore Int
+  psiScore   Int?
+  flagged    Int      @default(0)
+  images     Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([shop, createdAt])
 }
