@@ -1,3 +1,4 @@
+// app/services/speed-report.server.ts
 import db from "../db.server";
 import { auditImage, AUDIT_ROW_CAP, collectAudit, filenameOf, summarize, type AuditRow, type AuditSummary } from "../lib/audit";
 import { planFix, type FixImageInput } from "../lib/audit-fix";
@@ -52,7 +53,7 @@ export async function startAudit(shop: string) {
 }
 
 // ---------------------------------------------------------------------------
-// PageSpeed Insights
+// PageSpeed Insights (Reuses single permanent GEMINI_API_KEY)
 // ---------------------------------------------------------------------------
 
 export async function getStorefrontUrls(admin: AdminClient): Promise<{ home: string; product: string | null }> {
@@ -68,14 +69,13 @@ export async function getStorefrontUrls(admin: AdminClient): Promise<{ home: str
   return { home, product: handle ? `${home}/products/${handle}` : null };
 }
 
-/** PAGESPEED_API_KEY from the environment, or from .env in the project folder (dev). */
+/** Reuse the single permanent GEMINI_API_KEY for PageSpeed Insights too. */
 export function envPsiKey(): string | undefined {
-  return envValue("PAGESPEED_API_KEY");
+  return envValue("GEMINI_API_KEY");
 }
 
-export async function resolvePsiKey(shop: string) {
-  const s = await getSettings(shop);
-  return pickPsiKey(s.pagespeedApiKey, envPsiKey());
+export async function resolvePsiKey(_shop?: string) {
+  return pickPsiKey("", envPsiKey());
 }
 
 export async function runPsi(pageUrl: string, apiKey?: string, fetchImpl: typeof fetch = fetch) {
@@ -84,8 +84,12 @@ export async function runPsi(pageUrl: string, apiKey?: string, fetchImpl: typeof
   if (!res.ok) {
     const msg = (body as { error?: { message?: string } } | null)?.error?.message;
     if (res.status === 429) throw new PsiRateLimitError();
-    if (res.status === 400 && /api key/i.test(msg ?? "")) throw new Error("Your PageSpeed API key is not valid. Check it in Settings.");
-    if (res.status === 403) throw new Error(`Google refused the PageSpeed API key (HTTP 403)${msg ? `: ${msg}` : ""}. Make sure the PageSpeed Insights API is enabled for it.`);
+    if (res.status === 400 && /api key/i.test(msg ?? "")) {
+      throw new Error("The built-in Google API key is not valid. Check GEMINI_API_KEY in your environment variables.");
+    }
+    if (res.status === 403) {
+      throw new Error(`Google refused the API key (HTTP 403)${msg ? `: ${msg}` : ""}. Make sure the PageSpeed Insights API is enabled on your Google Cloud project.`);
+    }
     throw new Error(`PageSpeed Insights error (HTTP ${res.status})${msg ? `: ${msg}` : ""}`);
   }
   return parsePsi(body);
@@ -103,6 +107,7 @@ export async function startSpeedTests(shop: string, admin: AdminClient) {
   const rows = [];
   for (const t of targets) rows.push(await db.speedTest.create({ data: { shop, ...t } }));
   console.log(`[speed-report] ${shop} speed test started (key: ${source})`);
+
   // Serially: one page at a time, retrying 429s with backoff.
   void (async () => {
     let limited = false;
@@ -119,7 +124,6 @@ export async function startSpeedTests(shop: string, admin: AdminClient) {
         console.log(`[speed-report] ${shop} ${row.pageType} score=${r.score} password=${r.passwordProtected}`);
       } catch (err) {
         if (err instanceof PsiRateLimitError) {
-          // Don't clutter history with rate-limit rows; remember it for the banner instead.
           limited = true;
           console.warn(`[speed-report] ${shop} ${row.pageType} rate limited by Google (key: ${source})`);
           await db.speedTest.delete({ where: { id: row.id } }).catch(() => undefined);
@@ -156,7 +160,7 @@ export async function getSpeedReport(shop: string) {
     audit,
     tests,
     rateLimited,
-    keySource: pickPsiKey(settings.pagespeedApiKey, envPsiKey()).source,
+    keySource: pickPsiKey("", envPsiKey()).source,
     latestHome: completedHome[0] ?? null,
     firstHome: completedHome.at(-1) ?? null,
     weight: {
@@ -234,7 +238,9 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
   const plan = planFix(toFixInputs(images), settings, { alsoForConverted: true });
   const gateway = new GraphqlMediaGateway(admin);
   const outcomes = new Map<string, { title: string; meta: number; metaErr: string[]; renamed: string[]; convert: number; note?: string }>();
-  for (const id of productIds) outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], renamed: [], convert: 0 });
+  for (const id of productIds) {
+    outcomes.set(id, { title: images.find((i) => i.productId === id)?.productTitle ?? id, meta: 0, metaErr: [], renamed: [], convert: 0 });
+  }
 
   let altOk = 0;
   let renameOk = 0;
@@ -252,7 +258,6 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
       }
     } catch (err) {
       if (change.filename) {
-        // Rename refused: report it per image, but still apply the alt text if any.
         o.metaErr.push(`rename ${fromName} → ${change.filename} failed: ${describeError(err)}`);
         if (change.alt) {
           try {
@@ -267,7 +272,6 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     }
   }
 
-  // Which images actually can be converted (DB status) and why not otherwise.
   const records = await db.imageRecord.findMany({
     where: { shop, mediaId: { in: plan.convert.map((c) => c.mediaId) } },
     select: { mediaId: true, status: true, skipReason: true },
@@ -279,9 +283,9 @@ export async function fixFromReport(args: { shop: string; admin: AdminClient; pr
     const o = outcomes.get(c.productId)!;
     if (rec?.status === IMAGE_STATUS.OPTIMIZING) o.note = "An image is being optimized right now.";
     else if (rec?.status === IMAGE_STATUS.OPTIMIZED) o.note = "Already optimized by the app (Shopify still reports the old size; rescan later).";
-    else if (rec?.status === IMAGE_STATUS.SKIPPED && rec.skipReason && !/credit/i.test(rec.skipReason))
+    else if (rec?.status === IMAGE_STATUS.SKIPPED && rec.skipReason && !/credit/i.test(rec.skipReason)) {
       o.note = `Conversion skipped earlier: ${rec.skipReason}.`;
-    else {
+    } else {
       o.convert++;
       convertProducts.add(c.productId);
     }

@@ -1,3 +1,4 @@
+// app/services/billing.server.ts
 import db from "../db.server";
 import { findPlan, PLANS } from "../lib/plans";
 import { assertNoUserErrors, gql, type AdminClient, type UserError } from "./shopify/graphql";
@@ -10,18 +11,23 @@ export function isTestBilling(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.NODE_ENV !== "production";
 }
 
-/** Embedded admin URL of the Plans page (where Shopify sends the merchant back). */
-export function plansReturnUrl(shop: string, apiKey = process.env.SHOPIFY_API_KEY ?? ""): string {
+/** Embedded admin return URL where Shopify sends the merchant back after approval. */
+export function billingReturnUrl(
+  shop: string,
+  returnPath = "/app/plans",
+  appIdentifier = process.env.SHOPIFY_APP_HANDLE || process.env.SHOPIFY_API_KEY || "",
+): string {
   const handle = shop.replace(/\.myshopify\.com$/, "");
-  return `https://admin.shopify.com/store/${handle}/apps/${apiKey}/app/plans`;
+  const normalizedPath = returnPath.startsWith("/") ? returnPath : `/${returnPath}`;
+  return `https://admin.shopify.com/store/${handle}/apps/${appIdentifier}${normalizedPath}`;
 }
 
-/** Normalize the `charge_id` query param (numeric) or a GID to a GID. */
-export function toChargeGid(chargeId: string): string {
-  return chargeId.startsWith("gid://") ? chargeId : `gid://shopify/AppPurchaseOneTime/${chargeId}`;
-}
-
-export async function createCreditPackPurchase(args: { admin: AdminClient; shop: string; planId: string }) {
+export async function createCreditPackPurchase(args: {
+  admin: AdminClient;
+  shop: string;
+  planId: string;
+  returnPath?: string;
+}) {
   const plan = findPlan(args.planId);
   if (!plan) throw new Error("Unknown plan");
   const test = isTestBilling();
@@ -43,21 +49,33 @@ export async function createCreditPackPurchase(args: { admin: AdminClient; shop:
     {
       name: `ChaChing ${plan.name}: ${plan.credits.toLocaleString("en-US")} image credits`,
       price: { amount: plan.price, currencyCode: "USD" },
-      returnUrl: plansReturnUrl(args.shop),
+      returnUrl: billingReturnUrl(args.shop, args.returnPath),
       test,
     },
   );
   const res = data.appPurchaseOneTimeCreate;
   assertNoUserErrors("appPurchaseOneTimeCreate", res.userErrors);
-  if (!res.confirmationUrl || !res.appPurchaseOneTime) throw new Error("Shopify did not return a confirmation URL");
+  if (!res.confirmationUrl || !res.appPurchaseOneTime) {
+    throw new Error("Shopify did not return a confirmation URL");
+  }
   await db.purchase.create({
     data: {
-      shop: args.shop, chargeId: res.appPurchaseOneTime.id, plan: plan.id, credits: plan.credits,
-      price: plan.price, status: res.appPurchaseOneTime.status, test,
+      shop: args.shop,
+      chargeId: res.appPurchaseOneTime.id,
+      plan: plan.id,
+      credits: plan.credits,
+      price: plan.price,
+      status: res.appPurchaseOneTime.status,
+      test,
     },
   });
   console.log(`[billing] ${args.shop} started ${plan.id} purchase ${res.appPurchaseOneTime.id} test=${test}`);
   return res.confirmationUrl;
+}
+
+/** Normalize the `charge_id` query param (numeric) or a GID to a GID. */
+export function toChargeGid(chargeId: string): string {
+  return chargeId.startsWith("gid://") ? chargeId : `gid://shopify/AppPurchaseOneTime/${chargeId}`;
 }
 
 export type ConfirmResult =
@@ -94,7 +112,10 @@ export async function applyChargeStatus(
     await database.purchase.update({ where: { id: purchase.id }, data: { status: args.chargeStatus } });
     return { status: "not-active", chargeStatus: args.chargeStatus };
   }
-  const added = await grantPurchasedCredits({ shop: args.shop, chargeId: args.chargeId, credits: purchase.credits }, database);
+  const added = await grantPurchasedCredits(
+    { shop: args.shop, chargeId: args.chargeId, credits: purchase.credits },
+    database,
+  );
   if (added) {
     await database.purchase.update({
       where: { id: purchase.id },

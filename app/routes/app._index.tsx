@@ -1,11 +1,11 @@
+// app/routes/app._index.tsx
 import { THEME } from "../lib/theme";
 import { useEffect } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Form, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { Form, redirect, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { BrandStyles, Celebration, HealthRing, Skeleton, Sparkline, StatCard } from "../components/Brand";
 import db from "../db.server";
 import type { AuditRow, AuditSummary } from "../lib/audit";
-import { BRAND } from "../lib/constants";
 import { computeHealthScore, HEALTH_WEIGHTS, onboardingProgress, timeAgo } from "../lib/health";
 import { resolveAiProvider } from "../services/ai-alt.server";
 import { autoRefresh, fixFromReport, recordScoreSnapshot, refreshAuditAfterJobs, startAudit } from "../services/speed-report.server";
@@ -17,16 +17,49 @@ import { getCreditBalance, getDashboardStats, getSettings } from "../services/st
 import { getSpeedReport } from "../services/speed-report.server";
 import { estimateSecondsSaved } from "../lib/audit";
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
-  const settings = await getSettings(shop); // creates defaults + free-tier credits on first visit
-  // Live data: re-audit products changed by finished jobs; background rescan if the last scan is > 24 h old.
-  const autoRescan = await autoRefresh(shop, admin).catch((err) => {
-    console.error("[dashboard] auto refresh failed", err);
-    return false;
-  });
+  const url = new URL(request.url);
+
+  const [settings, activePurchase] = await Promise.all([
+    getSettings(shop),
+    db.purchase.findFirst({
+      where: { shop, status: "ACTIVE" },
+      select: { id: true },
+    }),
+  ]);
+
+  // Redirect immediately to /app/onboarding before running heavy dashboard/audit queries
+  const hasCompletedOnboarding = Boolean(
+    (settings as any)?.hasCompletedOnboarding ||
+      settings.onboardingSeenAt ||
+      activePurchase
+  );
+
+  if (!hasCompletedOnboarding) {
+    throw redirect(`/app/onboarding${url.search}`);
+  }
+
+  // Cap autoRefresh to 2.5s so slow external scans never block dashboard rendering
+  const autoRescan = await withTimeout(
+    autoRefresh(shop, admin).catch((err) => {
+      console.error("[dashboard] auto refresh failed", err);
+      return false;
+    }),
+    2500,
+    false
+  );
+
   await recordScoreSnapshot(shop).catch(() => undefined);
+
   const [stats, report, ai, perProductRaw, snapshots] = await Promise.all([
     getDashboardStats(shop),
     getSpeedReport(shop),
@@ -37,17 +70,33 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       _sum: { originalBytes: true, optimizedBytes: true },
       _count: { _all: true },
     }),
-    db.scoreSnapshot.findMany({ where: { shop }, orderBy: { createdAt: "desc" }, take: 30, select: { score: true, createdAt: true } }),
+    db.scoreSnapshot.findMany({
+      where: { shop },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+      select: { score: true, createdAt: true },
+    }),
   ]);
+
   const completed = report.audit?.status === "completed" ? report.audit : null;
   const summary = completed ? (JSON.parse(completed.summary) as AuditSummary) : null;
   const psi = report.latestHome && !report.latestHome.passwordProtected ? report.latestHome.score : null;
   const health = computeHealthScore(summary, psi);
-  const flaggedProducts = completed ? [...new Set((JSON.parse(completed.rows || "[]") as AuditRow[]).map((r) => r.productId))].length : 0;
-  const onboarding = onboardingProgress({ scanned: !!completed, seen: !!settings.onboardingSeenAt, fixed: !!settings.onboardingFixedAt });
+  const flaggedProducts = completed
+    ? [...new Set((JSON.parse(completed.rows || "[]") as AuditRow[]).map((r) => r.productId))].length
+    : 0;
+  const onboarding = onboardingProgress({
+    scanned: !!completed,
+    seen: !!settings.onboardingSeenAt,
+    fixed: !!settings.onboardingFixedAt,
+  });
+
   // Celebrate once: the first dashboard visit after all steps are done.
   const celebrate = onboarding.complete && !settings.onboardingCelebratedAt;
-  if (celebrate) await db.shopSettings.update({ where: { shop }, data: { onboardingCelebratedAt: new Date() } });
+  if (celebrate) {
+    await db.shopSettings.update({ where: { shop }, data: { onboardingCelebratedAt: new Date() } });
+  }
+
   const perProduct = perProductRaw
     .map((p) => ({
       productId: p.productId,
@@ -59,8 +108,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     .filter((p) => p.before > p.after)
     .sort((a, b) => b.before - b.after - (a.before - a.after))
     .slice(0, 8);
+
   const history = snapshots.reverse();
   const auditRunning = report.audit?.status === "running";
+
   return {
     ...stats,
     health,

@@ -1,3 +1,4 @@
+// app/routes/app.settings.tsx
 import { useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData, useNavigation } from "react-router";
@@ -7,11 +8,6 @@ import { parseSettingsForm } from "../lib/settings";
 import { previewTemplates, TEMPLATE_VARIABLES } from "../lib/templates";
 import { authenticate } from "../shopify.server";
 import { getSettings, saveSettings } from "../services/store.server";
-import { envPsiKey } from "../services/speed-report.server";
-import { envGeminiKey, envOpenAiKey } from "../services/ai-alt.server";
-import { AI_ALT_CREDITS, GEMINI_KEY_URL, OPENAI_KEY_URL } from "../lib/ai-alt";
-import { isPlausibleKey, maskKey, PSI_KEY_URL } from "../lib/pagespeed";
-import db from "../db.server";
 import { ensureProductWebhooks } from "../services/shopify/webhook-fallback.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -27,72 +23,37 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     filenameTemplate: s.filenameTemplate,
     minBytes: s.minBytes,
     maxDimension: s.maxDimension,
-    psiKeyMasked: s.pagespeedApiKey ? maskKey(s.pagespeedApiKey) : "",
-    psiEnvKey: !!envPsiKey(),
-    aiKeyMasked: s.openaiApiKey ? maskKey(s.openaiApiKey) : "",
-    aiEnvKey: !!envOpenAiKey(),
-    gemKeyMasked: s.geminiApiKey ? maskKey(s.geminiApiKey) : "",
-    gemEnvKey: !!envGeminiKey(),
   };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
   const form = await request.formData();
-  if (form.get("intent") === "geminiKey") {
-    const key = String(form.get("geminiApiKey") ?? "").trim();
-    const clear = form.get("clear") === "1";
-    if (!clear && !isPlausibleKey(key)) {
-      return { ok: false as const, psi: "gem" as string, errors: { geminiApiKey: "Paste the whole key (no spaces). New AI Studio keys start with AQ. and older ones with AIza; both work." } as Record<string, string> };
-    }
-    await getSettings(session.shop);
-    await db.shopSettings.update({ where: { shop: session.shop }, data: { geminiApiKey: clear ? "" : key } });
-    console.log(`[settings] ${session.shop} Gemini key ${clear ? "removed" : "saved"}`);
-    return { ok: true as const, psi: "gem" as string, errors: {} as Record<string, string> };
-  }
-  if (form.get("intent") === "aiKey") {
-    const key = String(form.get("openaiApiKey") ?? "").trim();
-    const clear = form.get("clear") === "1";
-    if (!clear && !isPlausibleKey(key)) {
-      return { ok: false as const, psi: "ai" as string, errors: { openaiApiKey: "Paste the whole key (no spaces)." } as Record<string, string> };
-    }
-    await getSettings(session.shop);
-    await db.shopSettings.update({ where: { shop: session.shop }, data: { openaiApiKey: clear ? "" : key } });
-    console.log(`[settings] ${session.shop} OpenAI key ${clear ? "removed" : "saved"}`);
-    return { ok: true as const, psi: "ai" as string, errors: {} as Record<string, string> };
-  }
-  if (form.get("intent") === "psiKey") {
-    const key = String(form.get("pagespeedApiKey") ?? "").trim();
-    const clear = form.get("clear") === "1";
-    if (!clear && !isPlausibleKey(key)) {
-      return { ok: false as const, psi: "psi" as string, errors: { pagespeedApiKey: "Paste the whole key (no spaces)." } as Record<string, string> };
-    }
-    await getSettings(session.shop);
-    await db.shopSettings.update({ where: { shop: session.shop }, data: { pagespeedApiKey: clear ? "" : key, pagespeedLimitedAt: null } });
-    console.log(`[settings] ${session.shop} PageSpeed key ${clear ? "removed" : "saved"}`);
-    return { ok: true as const, psi: "psi" as string, errors: {} as Record<string, string> };
-  }
-  console.log(`[settings] save request from ${session.shop}: fields=${[...form.keys()].join(",")} autoOptimize=${form.get("autoOptimize")}`);
+
+  console.log(
+    `[settings] save request from ${session.shop}: fields=${[...form.keys()].join(",")} autoOptimize=${form.get("autoOptimize")}`
+  );
   const parsed = parseSettingsForm(form);
-  if (!parsed.ok) console.log(`[settings] validation failed: ${JSON.stringify(parsed.errors)}`);
-  if (!parsed.ok) return { ok: false as const, errors: parsed.errors };
+  if (!parsed.ok) {
+    console.log(`[settings] validation failed: ${JSON.stringify(parsed.errors)}`);
+    return { ok: false as const, errors: parsed.errors };
+  }
+
   await saveSettings(session.shop, parsed.value);
   console.log(`[settings] ${session.shop} saved: autoOptimize=${parsed.value.autoOptimize}`);
+
   if (parsed.value.autoOptimize) {
     await ensureProductWebhooks(admin, session.shop).catch((err) =>
-      console.warn("[auto-optimize] could not ensure product webhooks:", err),
+      console.warn("[auto-optimize] could not ensure product webhooks:", err)
     );
   }
+
   return { ok: true as const, errors: {} as Record<string, string> };
 };
 
 export default function Settings() {
   const s = useLoaderData<typeof loader>();
-  const actionData = useActionData<typeof action>();
-  const psiResult = actionData && "psi" in actionData && actionData.psi === "psi" ? actionData : undefined;
-  const gemResult = actionData && "psi" in actionData && actionData.psi === "gem" ? actionData : undefined;
-  const aiResult = actionData && "psi" in actionData && actionData.psi === "ai" ? actionData : undefined;
-  const result = actionData && !("psi" in actionData) ? actionData : undefined;
+  const result = useActionData<typeof action>();
   const navigation = useNavigation();
   const saving = navigation.state === "submitting";
   const errors = result?.errors ?? {};
@@ -112,7 +73,7 @@ export default function Settings() {
         currentFilename: "IMG_4021.JPG",
       },
     ],
-    { altTemplate, filenameTemplate },
+    { altTemplate, filenameTemplate }
   );
 
   return (
@@ -137,7 +98,7 @@ export default function Settings() {
                 onInput={(e) => setQuality(e.currentTarget.value)}
               />
               <s-switch
-              value="on"
+                value="on"
                 label="Lossless WebP"
                 name="lossless"
                 details="Larger files, pixel-perfect. Ignores the quality value."
@@ -169,7 +130,7 @@ export default function Settings() {
                 Variables: {TEMPLATE_VARIABLES.map((v) => `{${v}}`).join(", ")}.
               </s-paragraph>
               <s-switch
-              value="on"
+                value="on"
                 label="Rewrite alt text when optimizing"
                 name="applyAltText"
                 defaultChecked={s.applyAltText}
@@ -182,7 +143,7 @@ export default function Settings() {
                 onInput={(e) => setAltTemplate(e.currentTarget.value)}
               />
               <s-switch
-              value="on"
+                value="on"
                 label="Rename files when optimizing"
                 name="applyFilename"
                 defaultChecked={s.applyFilename}
@@ -220,117 +181,6 @@ export default function Settings() {
           </s-button>
         </s-stack>
       </Form>
-
-      <s-section heading="PageSpeed API key (for the Speed report)">
-        <Form method="post">
-          <input type="hidden" name="intent" value="psiKey" />
-          <s-stack direction="block" gap="base">
-            <s-paragraph>
-              Google limits speed tests made without a key. Get a free key on{" "}
-              <s-link href={PSI_KEY_URL} target="_blank">Google's PageSpeed Insights "Get started" page</s-link> (click
-              {" "}<s-text type="strong">Get a Key</s-text>), then paste it here. Stored for this store only.
-            </s-paragraph>
-            <s-text color="subdued">
-              {s.psiKeyMasked
-                ? `Current key: ${s.psiKeyMasked}`
-                : s.psiEnvKey
-                  ? "Using the app's built-in key. Paste your own to override it."
-                  : "No key set."}
-            </s-text>
-            <s-text-field
-              label="API key"
-              name="pagespeedApiKey"
-              placeholder="AIza..."
-              autocomplete="off"
-              {...(psiResult?.errors?.pagespeedApiKey ? { error: psiResult.errors.pagespeedApiKey } : {})}
-            />
-            {psiResult?.ok && <s-banner tone="success"><s-paragraph>PageSpeed key saved.</s-paragraph></s-banner>}
-            <s-stack direction="inline" gap="base">
-              <s-button type="submit" variant="primary">Save key</s-button>
-            </s-stack>
-          </s-stack>
-        </Form>
-        {s.psiKeyMasked && (
-          <Form method="post">
-            <input type="hidden" name="intent" value="psiKey" />
-            <input type="hidden" name="clear" value="1" />
-            <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
-          </Form>
-        )}
-      </s-section>
-
-      <s-section heading="Gemini API key (for AI alt text, free)">
-        <Form method="post">
-          <input type="hidden" name="intent" value="geminiKey" />
-          <s-stack direction="block" gap="base">
-            <s-paragraph>
-              Google Gemini looks at each product photo and writes alt text ({AI_ALT_CREDITS} app credit per image). Google's free tier
-              costs nothing. Get a key at <s-link href={GEMINI_KEY_URL} target="_blank">aistudio.google.com/apikey</s-link> (click{" "}
-              <s-text type="strong">Create API key</s-text>), then paste the whole key here, including the "AQ." at the start. Used before OpenAI when both are set.
-            </s-paragraph>
-            <s-text color="subdued">
-              {s.gemKeyMasked
-                ? `Current key: ${s.gemKeyMasked}`
-                : s.gemEnvKey
-                  ? "Using the app's built-in key. Paste your own to override it."
-                  : "No key set."}
-            </s-text>
-            <s-text-field
-              label="Gemini API key"
-              name="geminiApiKey"
-              placeholder="AQ.Ab... or AIza..."
-              autocomplete="off"
-              {...(gemResult?.errors?.geminiApiKey ? { error: gemResult.errors.geminiApiKey } : {})}
-            />
-            {gemResult?.ok && <s-banner tone="success"><s-paragraph>Gemini key saved.</s-paragraph></s-banner>}
-            <s-button type="submit" variant="primary">Save key</s-button>
-          </s-stack>
-        </Form>
-        {s.gemKeyMasked && (
-          <Form method="post">
-            <input type="hidden" name="intent" value="geminiKey" />
-            <input type="hidden" name="clear" value="1" />
-            <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
-          </Form>
-        )}
-      </s-section>
-
-      <s-section heading="OpenAI API key (optional, paid)">
-        <Form method="post">
-          <input type="hidden" name="intent" value="aiKey" />
-          <s-stack direction="block" gap="base">
-            <s-paragraph>
-              With a key, the Speed report can write alt text by looking at each photo ({AI_ALT_CREDITS} credit per image). Create a
-              key at <s-link href={OPENAI_KEY_URL} target="_blank">platform.openai.com/api-keys</s-link> (click{" "}
-              <s-text type="strong">Create new secret key</s-text>). OpenAI bills your OpenAI account separately (well under 1 cent per image with gpt-4o-mini).
-              Only used when no Gemini key is set. Without any key, alt text suggestions use your template.
-            </s-paragraph>
-            <s-text color="subdued">
-              {s.aiKeyMasked
-                ? `Current key: ${s.aiKeyMasked}`
-                : s.aiEnvKey
-                  ? "Using the app's built-in key. Paste your own to override it."
-                  : "No key set."}
-            </s-text>
-            <s-text-field
-              label="OpenAI API key"
-              name="openaiApiKey"
-              placeholder="sk-..."
-              autocomplete="off"
-              {...(aiResult?.errors?.openaiApiKey ? { error: aiResult.errors.openaiApiKey } : {})}
-            />
-            {aiResult?.ok && <s-banner tone="success"><s-paragraph>OpenAI key saved.</s-paragraph></s-banner>}
-            <s-button type="submit" variant="primary">Save key</s-button>
-          </s-stack>
-        </Form>
-        {s.aiKeyMasked && (
-          <Form method="post">
-            <input type="hidden" name="intent" value="aiKey" />
-            <input type="hidden" name="clear" value="1" />
-            <s-button type="submit" variant="secondary" tone="critical">Remove key</s-button>
-          </Form>
-        )}
-      </s-section>
     </s-page>
   );
 }

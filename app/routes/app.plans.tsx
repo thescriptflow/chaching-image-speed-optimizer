@@ -1,3 +1,4 @@
+// app/routes/app.plans.tsx
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData, useNavigation } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
@@ -39,7 +40,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     test: isTestBilling(),
     confirmation,
     purchases: purchases.map((p) => ({
-      id: p.id, plan: p.plan, credits: p.credits, price: p.price, status: p.status, test: p.test,
+      id: p.id,
+      plan: p.plan,
+      credits: p.credits,
+      price: p.price,
+      status: p.status,
+      test: p.test,
       createdAt: p.createdAt.toISOString().slice(0, 10),
     })),
   };
@@ -52,11 +58,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   try {
     url = await createCreditPackPurchase({ admin, shop: session.shop, planId });
   } catch (err) {
-    if (err instanceof Response) throw err; // auth/bounce responses must reach Shopify's boundary
+    if (err instanceof Response) throw err;
     console.error("[billing] purchase failed", err);
     return { error: describeError(err) };
   }
-  // Outside the try: Shopify's redirect helper may throw a Response, which must not be caught.
   return redirect(url, { target: "_top" });
 };
 
@@ -75,7 +80,9 @@ export default function Plans() {
 
       {c?.status === "credited" && (
         <s-banner tone="success" heading="Purchase complete">
-          <s-paragraph>{c.credits.toLocaleString("en-US")} credits from the {planName(c.plan)} pack were added to your balance.</s-paragraph>
+          <s-paragraph>
+            {c.credits.toLocaleString("en-US")} credits from the {planName(c.plan)} pack were added to your balance.
+          </s-paragraph>
         </s-banner>
       )}
       {c?.status === "already-credited" && (
@@ -111,9 +118,11 @@ export default function Plans() {
             <s-heading>{data.pools.total.toLocaleString("en-US")}</s-heading>
           </s-box>
           <s-box padding="base" borderWidth="base" borderRadius="base">
-            <s-text color="subdued">Free this month</s-text>
-            <s-heading>{data.pools.free} / {data.freeAllowance}</s-heading>
-            <s-text color="subdued">Tops up to {data.freeAllowance} on {data.resetsOn}</s-text>
+            <s-text color="subdued">Monthly allowance</s-text>
+            <s-heading>
+              {data.pools.free} / {data.freeAllowance}
+            </s-heading>
+            <s-text color="subdued">Resets on {data.resetsOn}</s-text>
           </s-box>
           <s-box padding="base" borderWidth="base" borderRadius="base">
             <s-text color="subdued">Purchased</s-text>
@@ -124,15 +133,7 @@ export default function Plans() {
       </s-section>
 
       <s-section heading="Credit packs">
-        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(200px, 1fr))" gap="base">
-          <s-box padding="base" borderWidth="base" borderRadius="base">
-            <s-stack direction="block" gap="small-200">
-              <s-heading>Free</s-heading>
-              <s-text type="strong">$0</s-text>
-              <s-text>{data.freeAllowance} images every month</s-text>
-              <s-text color="subdued">Included automatically</s-text>
-            </s-stack>
-          </s-box>
+        <s-grid gridTemplateColumns="repeat(auto-fit, minmax(220px, 1fr))" gap="base">
           {PLANS.map((p) => (
             <s-box key={p.id} padding="base" borderWidth="base" borderRadius="base">
               <Form method="post">
@@ -143,7 +144,7 @@ export default function Plans() {
                   <s-text>{p.credits.toLocaleString("en-US")} image credits</s-text>
                   <s-text color="subdued">No subscription. Credits never expire.</s-text>
                   <s-button type="submit" variant="primary" {...(buying === p.id ? { loading: true } : {})}>
-                    Buy {p.name}
+                    Buy {p.name} (${p.price})
                   </s-button>
                 </s-stack>
               </Form>
@@ -170,7 +171,10 @@ export default function Plans() {
                   <s-table-cell>{p.createdAt}</s-table-cell>
                   <s-table-cell>{planName(p.plan)}</s-table-cell>
                   <s-table-cell>{p.credits.toLocaleString("en-US")}</s-table-cell>
-                  <s-table-cell>${p.price}{p.test ? " (test)" : ""}</s-table-cell>
+                  <s-table-cell>
+                    ${p.price}
+                    {p.test ? " (test)" : ""}
+                  </s-table-cell>
                   <s-table-cell>
                     <s-badge tone={p.status === "ACTIVE" ? "success" : p.status === "PENDING" ? "info" : "warning"}>
                       {p.status === "ACTIVE" ? "Paid" : p.status.toLowerCase()}

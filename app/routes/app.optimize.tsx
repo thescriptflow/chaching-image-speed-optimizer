@@ -1,3 +1,4 @@
+// app/routes/app.optimize.tsx
 import { useMemo, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
@@ -16,11 +17,17 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const q = url.searchParams.get("q")?.trim() ?? "";
   const after = url.searchParams.get("after");
+  const scope = url.searchParams.get("scope");
+  const rawProductIds = url.searchParams.get("productIds") ?? "";
+  const preselectedIds = rawProductIds
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
 
   const settings = await getSettings(session.shop);
   const [page, credits] = await Promise.all([
     listProductImages(admin, {
-      first: 20,
+      first: scope === "all" ? 50 : 20,
       after,
       query: q ? `title:*${q.replace(/[^\p{L}\p{N} _-]/gu, "")}*` : null,
     }),
@@ -46,13 +53,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     products.set(img.productId, p);
   }
 
+  const productList = [...products.values()];
+  const initialSelectedIds =
+    scope === "all"
+      ? productList.map((p) => p.id)
+      : preselectedIds.filter((id) => products.has(id));
+
   return {
     q,
     credits,
     defaultQuality: settings.quality,
-    products: [...products.values()],
+    products: productList,
     hasNextPage: page.hasNextPage,
     endCursor: page.endCursor,
+    initialSelectedIds,
+    fromOnboarding: scope === "all" || preselectedIds.length > 0,
   };
 };
 
@@ -82,9 +97,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export default function Optimize() {
   const data = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Set<string>>(
+    () => new Set(data.initialSelectedIds)
+  );
   const [quality, setQuality] = useState(String(data.defaultQuality));
-  const [testMode, setTestMode] = useState(true);
+  const [testMode, setTestMode] = useState(!data.fromOnboarding);
 
   const busy = fetcher.state !== "idle";
   const allSelected = data.products.length > 0 && selected.size === data.products.length;
@@ -95,7 +112,6 @@ export default function Optimize() {
     fd.set("intent", intent);
     fd.set("quality", quality);
     fd.set("testMode", String(testMode));
-    // In test mode only the first selected product is sent.
     const ids = [...selected];
     (testMode ? ids.slice(0, TEST_MODE_PRODUCT_LIMIT) : ids).forEach((id) => fd.append("productIds", id));
     fetcher.submit(fd, { method: "post" });
@@ -122,6 +138,15 @@ export default function Optimize() {
   return (
     <s-page heading="Optimize">
       <BrandHeader subtitle={`${data.credits} credits left. Originals are backed up before every change.`} />
+
+      {data.fromOnboarding && selected.size > 0 && !result && (
+        <s-banner tone="info" heading="Products ready to optimize">
+          <s-paragraph>
+            {selected.size} product(s) from your setup are pre-selected below. Click{" "}
+            <s-text type="strong">Optimize ({effective} product{effective === 1 ? "" : "s"})</s-text> to start compressing now, or preview savings first.
+          </s-paragraph>
+        </s-banner>
+      )}
 
       {result && !result.ok && (
         <s-banner tone="critical" heading="Could not continue">

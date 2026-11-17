@@ -1,3 +1,4 @@
+// app/routes/app.speed.tsx
 import { useEffect, useMemo, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
@@ -6,8 +7,8 @@ import { BrandHeader } from "../components/BrandHeader";
 import { AUDIT_ROW_CAP, estimateSecondsSaved, ISSUE_LABEL, type AuditRow, type AuditSummary, type Issue } from "../lib/audit";
 import { describeError } from "../lib/errors";
 import { formatBytes, percentSaved } from "../lib/format";
-import { PSI_KEY_URL, scoreTone } from "../lib/pagespeed";
-import { AI_ALT_BATCH, AI_ALT_CREDITS, AI_ALT_MAX_CHARS, GEMINI_KEY_URL } from "../lib/ai-alt";
+import { scoreTone } from "../lib/pagespeed";
+import { AI_ALT_BATCH, AI_ALT_CREDITS } from "../lib/ai-alt";
 import { discardSuggestions, listOpenSuggestions, resolveAiProvider, saveSuggestions, startAltGeneration } from "../services/ai-alt.server";
 import { reauditProducts } from "../services/speed-report.server";
 import { authenticate } from "../shopify.server";
@@ -23,17 +24,29 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const shop = session.shop;
   await refreshAuditAfterJobs(shop, admin).catch((err) => console.error("[speed-report] refresh after jobs failed", err));
   const [report, settings, credits, suggestions, aiKey] = await Promise.all([
-    getSpeedReport(shop), getSettings(shop), getCreditBalance(shop), listOpenSuggestions(shop), resolveAiProvider(shop),
+    getSpeedReport(shop),
+    getSettings(shop),
+    getCreditBalance(shop),
+    listOpenSuggestions(shop),
+    resolveAiProvider(shop),
   ]);
   const a = report.audit;
-  if (a?.status === "completed" && !settings.onboardingSeenAt) await markReportSeen(shop).catch(() => undefined);
+  if (a?.status === "completed" && !settings.onboardingSeenAt) {
+    await markReportSeen(shop).catch(() => undefined);
+  }
   return {
     credits,
     aiKeySource: aiKey.provider === "none" ? ("none" as const) : aiKey.source,
     aiProvider: aiKey.provider,
     suggestions: suggestions.map((g) => ({
-      id: g.id, productTitle: g.productTitle, imageUrl: g.imageUrl, oldAlt: g.oldAlt, newAlt: g.newAlt,
-      source: g.source, status: g.status, error: g.error,
+      id: g.id,
+      productTitle: g.productTitle,
+      imageUrl: g.imageUrl,
+      oldAlt: g.oldAlt,
+      newAlt: g.newAlt,
+      source: g.source,
+      status: g.status,
+      error: g.error,
     })),
     rateLimited: report.rateLimited,
     keySource: report.keySource,
@@ -51,12 +64,28 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         }
       : null,
     weight: report.weight,
-    latestHome: report.latestHome && { score: report.latestHome.score, createdAt: report.latestHome.createdAt.toISOString() },
-    firstHome: report.firstHome && { score: report.firstHome.score, createdAt: report.firstHome.createdAt.toISOString() },
+    latestHome: report.latestHome && {
+      score: report.latestHome.score,
+      createdAt: report.latestHome.createdAt.toISOString(),
+    },
+    firstHome: report.firstHome && {
+      score: report.firstHome.score,
+      createdAt: report.firstHome.createdAt.toISOString(),
+    },
     tests: report.tests.map((t) => ({
-      id: t.id, url: t.url, pageType: t.pageType, status: t.status, score: t.score, lcpMs: t.lcpMs, fcpMs: t.fcpMs,
-      tbtMs: t.tbtMs, cls: t.cls, speedIndexMs: t.speedIndexMs, passwordProtected: t.passwordProtected,
-      error: t.error, createdAt: t.createdAt.toISOString(),
+      id: t.id,
+      url: t.url,
+      pageType: t.pageType,
+      status: t.status,
+      score: t.score,
+      lcpMs: t.lcpMs,
+      fcpMs: t.fcpMs,
+      tbtMs: t.tbtMs,
+      cls: t.cls,
+      speedIndexMs: t.speedIndexMs,
+      passwordProtected: t.passwordProtected,
+      error: t.error,
+      createdAt: t.createdAt.toISOString(),
     })),
   };
 };
@@ -82,18 +111,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       if (r.created === 0) {
         return {
           ok: r.mode === "template" || !("skippedForCredits" in r) || r.skippedForCredits === 0,
-          message: r.mode === "ai" && (await getCreditBalance(shop)) < AI_ALT_CREDITS
-            ? "You're out of credits. AI alt text costs 1 credit per image."
-            : r.alreadyQueued
-              ? "These images already have alt text waiting for review below."
-              : "The alt text on these images already looks good. Nothing to generate.",
+          message:
+            r.mode === "ai" && (await getCreditBalance(shop)) < AI_ALT_CREDITS
+              ? "You're out of credits. AI alt text costs 1 credit per image."
+              : r.alreadyQueued
+                ? "These images already have alt text waiting for review below."
+                : "The alt text on these images already looks good. Nothing to generate.",
         };
       }
       return {
         ok: true,
         message:
           r.mode === "template"
-            ? `${r.created} alt text suggestion(s) made from your template (free; no OpenAI key set). Review them below, then Save.`
+            ? `${r.created} alt text suggestion(s) generated from your template. Review them below, then Save.`
             : `Generating AI alt text for ${r.created} image(s) (1 credit each, only charged when it succeeds). Review below when ready.${r.skippedForCredits > 0 ? ` ${r.skippedForCredits} skipped: not enough credits.` : ""}${"remaining" in r && r.remaining ? ` Click again afterwards for the remaining ${r.remaining}.` : ""}`,
       };
     }
@@ -107,7 +137,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         const n = await discardSuggestions(shop, ids);
         return { ok: true, message: `Discarded ${n} suggestion(s).` };
       }
-      // Rename messy filenames from the new alt text unless the merchant unticked it.
       const renameMessy = form.get("renameSent") ? form.get("renameMessy") != null : true;
       const r = await saveSuggestions(shop, admin, chosen, { renameMessy });
       await reauditProducts(shop, admin, r.productIds).catch(() => undefined);
@@ -160,6 +189,7 @@ export default function SpeedReport() {
   const speedRunning = data.tests.some((t) => t.status === "running");
   const altRunning = data.suggestions.some((g) => g.status === "generating");
   const reviewable = data.suggestions.filter((g) => g.status === "pending");
+
   useEffect(() => {
     if (!auditRunning && !speedRunning && !altRunning) return;
     const t = setInterval(() => revalidator.revalidate(), 4000);
@@ -196,9 +226,14 @@ export default function SpeedReport() {
           <s-paragraph>{result.message}</s-paragraph>
           {outcomes.length > 1 && outcomes.some((o) => o.tone !== "success") && (
             <s-unordered-list>
-              {outcomes.filter((o) => o.tone !== "success").slice(0, 20).map((o) => (
-                <s-list-item key={o.productId}>{o.title}: {o.message}</s-list-item>
-              ))}
+              {outcomes
+                .filter((o) => o.tone !== "success")
+                .slice(0, 20)
+                .map((o) => (
+                  <s-list-item key={o.productId}>
+                    {o.title}: {o.message}
+                  </s-list-item>
+                ))}
             </s-unordered-list>
           )}
         </s-banner>
@@ -208,18 +243,10 @@ export default function SpeedReport() {
       <s-section heading="Page speed (Google PageSpeed Insights, mobile)">
         <s-stack direction="block" gap="base">
           {data.rateLimited && (
-            <s-banner tone="warning" heading="Google limited the speed test">
+            <s-banner tone="warning" heading="Google temporarily rate-limited the speed test">
               <s-paragraph>
-                {data.keySource === "none"
-                  ? "Google's free shared quota for tests without an API key is used up, so it refused the request. A free personal key fixes this (about 25,000 tests per day)."
-                  : "Google refused the request because the PageSpeed API key's quota is used up. Wait a while, or use another key."}
+                Google PageSpeed Insights is temporarily busy. Please wait a few minutes and click Run speed test again.
               </s-paragraph>
-              <s-ordered-list>
-                <s-list-item>Open <s-link href={PSI_KEY_URL} target="_blank">Google's PageSpeed Insights "Get started" page</s-link> and click <s-text type="strong">Get a Key</s-text> (sign in with a Google account, pick or create a project).</s-list-item>
-                <s-list-item>Copy the key and paste it into <s-link href="/app/settings">Settings &gt; PageSpeed API key</s-link>, then Save.</s-list-item>
-                <s-list-item>Come back here and click Run speed test.</s-list-item>
-              </s-ordered-list>
-              <s-paragraph>Alternative for developers: add a line <s-text type="strong">PAGESPEED_API_KEY=your-key</s-text> to the .env file in the project folder and restart app dev.</s-paragraph>
             </s-banner>
           )}
           {latestPassword && (
@@ -275,7 +302,10 @@ export default function SpeedReport() {
                 {okTests.map((t) => (
                   <s-table-row key={t.id}>
                     <s-table-cell>{day(t.createdAt)}</s-table-cell>
-                    <s-table-cell>{t.pageType === "home" ? "Homepage" : "Product page"}{t.passwordProtected ? " (password page)" : ""}</s-table-cell>
+                    <s-table-cell>
+                      {t.pageType === "home" ? "Homepage" : "Product page"}
+                      {t.passwordProtected ? " (password page)" : ""}
+                    </s-table-cell>
                     <s-table-cell>
                       {t.status === "running" ? (
                         <s-badge tone="info">running</s-badge>
@@ -317,88 +347,100 @@ export default function SpeedReport() {
           <s-box padding="base" borderWidth="base" borderRadius="base">
             <s-text color="subdued">Estimated download time saved</s-text>
             <s-heading>{estimateSecondsSaved(saved)} s</s-heading>
-            <s-text color="subdued">Estimate: time to download the saved bytes on a typical 4G connection (9 Mbps). Real gains depend on the page and visitor.</s-text>
+            <s-text color="subdued">
+              Estimate: time to download the saved bytes on a typical 4G connection (9 Mbps). Real gains depend on the page and visitor.
+            </s-text>
           </s-box>
         </s-grid>
       </s-section>
 
       {/* ---------------- Alt text review ---------------- */}
-      {(data.suggestions.length > 0 || data.aiKeySource === "none") && (
+      {data.suggestions.length > 0 && (
         <s-section heading="AI alt text">
           <s-stack direction="block" gap="base">
-            {data.aiKeySource === "none" ? (
-              <s-banner tone="info" heading="Turn on AI alt text">
-                <s-paragraph>
-                  Without an AI key, suggestions use your alt text template (free). With a free Google Gemini key, AI looks at each
-                  photo and writes a description (up to {AI_ALT_MAX_CHARS} characters, using the product title and brand) for{" "}
-                  {AI_ALT_CREDITS} app credit per image. Google's free tier costs you nothing.
-                </s-paragraph>
-                <s-ordered-list>
-                  <s-list-item>Open <s-link href={GEMINI_KEY_URL} target="_blank">aistudio.google.com/apikey</s-link>, sign in with Google and click <s-text type="strong">Create API key</s-text>. Copy the key (starts with AIza).</s-list-item>
-                  <s-list-item>Paste it in <s-link href="/app/settings">Settings &gt; Gemini API key</s-link> and click Save key.</s-list-item>
-                </s-ordered-list>
-                <s-paragraph>An OpenAI key also works (optional, paid by OpenAI), but Gemini is used first when both are set.</s-paragraph>
+            <s-paragraph>
+              Built-in AI writes SEO-friendly alt text from each photo, product title, and brand ({AI_ALT_CREDITS} credit per image,
+              charged only when generation succeeds). Nothing changes on your store until you click Save.
+            </s-paragraph>
+            {altRunning && (
+              <s-banner tone="info">
+                <s-paragraph>Generating alt text... this page updates by itself.</s-paragraph>
               </s-banner>
-            ) : (
-              <s-paragraph>
-                {data.aiProvider === "gemini" ? "Google Gemini" : "OpenAI"} writes alt text from the photo, product title and brand.{" "}
-                {AI_ALT_CREDITS} credit per image, charged only when generation succeeds. Images are done one at a time (a few seconds each)
-                to stay within free limits. Nothing changes on your store until you click Save.
-              </s-paragraph>
             )}
-            {altRunning && <s-banner tone="info"><s-paragraph>Generating alt text... this page updates by itself.</s-paragraph></s-banner>}
-            {data.suggestions.length > 0 && (
-              <Form method="post">
-                <s-stack direction="block" gap="base">
-                  <s-table>
-                    <s-table-header-row>
-                      <s-table-header>Image</s-table-header>
-                      <s-table-header>Current alt</s-table-header>
-                      <s-table-header>New alt (you can edit)</s-table-header>
-                    </s-table-header-row>
-                    <s-table-body>
-                      {data.suggestions.map((g) => (
-                        <s-table-row key={g.id}>
-                          <s-table-cell>
-                            <s-stack direction="inline" gap="small-200">
-                              <s-thumbnail src={`${g.imageUrl}${g.imageUrl.includes("?") ? "&" : "?"}width=80`} alt={g.productTitle} size="small" />
-                              <s-text>{g.productTitle}</s-text>
-                            </s-stack>
-                          </s-table-cell>
-                          <s-table-cell>{g.oldAlt ? g.oldAlt : <s-text color="subdued">(empty)</s-text>}</s-table-cell>
-                          <s-table-cell>
-                            {g.status === "generating" ? (
-                              <s-badge tone="info">generating...</s-badge>
-                            ) : g.status === "failed" ? (
-                              <s-badge tone="critical">{`Failed (no credit used): ${g.error ?? "unknown error"}`}</s-badge>
-                            ) : (
-                              <>
-                                <input type="hidden" name="sid" value={g.id} />
-                                <s-text-field label="New alt text" labelAccessibilityVisibility="exclusive" name={`alt:${g.id}`} defaultValue={g.newAlt} />
-                                <s-text color="subdued">{g.source === "gemini" ? "Gemini" : g.source === "openai" || g.source === "ai" ? "OpenAI" : "Template"} · {g.newAlt.length} chars</s-text>
-                              </>
-                            )}
-                          </s-table-cell>
-                        </s-table-row>
-                      ))}
-                    </s-table-body>
-                  </s-table>
-                  <input type="hidden" name="intent" value="altSave" />
-                  <input type="hidden" name="renameSent" value="1" />
-                  <s-checkbox name="renameMessy" defaultChecked label="Also rename messy filenames (IMG_1234, images_1_…) from the new alt text (free)" />
-                  <s-button type="submit" variant="primary" disabled={reviewable.length === 0} {...(pending === "altSave" ? { loading: true } : {})}>
-                    Save {reviewable.length} alt text(s) to Shopify
-                  </s-button>
-                </s-stack>
-              </Form>
-            )}
+            <Form method="post">
+              <s-stack direction="block" gap="base">
+                <s-table>
+                  <s-table-header-row>
+                    <s-table-header>Image</s-table-header>
+                    <s-table-header>Current alt</s-table-header>
+                    <s-table-header>New alt (you can edit)</s-table-header>
+                  </s-table-header-row>
+                  <s-table-body>
+                    {data.suggestions.map((g) => (
+                      <s-table-row key={g.id}>
+                        <s-table-cell>
+                          <s-stack direction="inline" gap="small-200">
+                            <s-thumbnail
+                              src={`${g.imageUrl}${g.imageUrl.includes("?") ? "&" : "?"}width=80`}
+                              alt={g.productTitle}
+                              size="small"
+                            />
+                            <s-text>{g.productTitle}</s-text>
+                          </s-stack>
+                        </s-table-cell>
+                        <s-table-cell>{g.oldAlt ? g.oldAlt : <s-text color="subdued">(empty)</s-text>}</s-table-cell>
+                        <s-table-cell>
+                          {g.status === "generating" ? (
+                            <s-badge tone="info">generating...</s-badge>
+                          ) : g.status === "failed" ? (
+                            <s-badge tone="critical">{`Failed (no credit used): ${g.error ?? "unknown error"}`}</s-badge>
+                          ) : (
+                            <>
+                              <input type="hidden" name="sid" value={g.id} />
+                              <s-text-field
+                                label="New alt text"
+                                labelAccessibilityVisibility="exclusive"
+                                name={`alt:${g.id}`}
+                                defaultValue={g.newAlt}
+                              />
+                              <s-text color="subdued">
+                                {g.source === "template" ? "Template" : "AI"} · {g.newAlt.length} chars
+                              </s-text>
+                            </>
+                          )}
+                        </s-table-cell>
+                      </s-table-row>
+                    ))}
+                  </s-table-body>
+                </s-table>
+                <input type="hidden" name="intent" value="altSave" />
+                <input type="hidden" name="renameSent" value="1" />
+                <s-checkbox
+                  name="renameMessy"
+                  defaultChecked
+                  label="Also rename messy filenames (IMG_1234, images_1_…) from the new alt text (free)"
+                />
+                <s-button
+                  type="submit"
+                  variant="primary"
+                  disabled={reviewable.length === 0}
+                  {...(pending === "altSave" ? { loading: true } : {})}
+                >
+                  Save {reviewable.length} alt text(s) to Shopify
+                </s-button>
+              </s-stack>
+            </Form>
             {data.suggestions.some((g) => g.status !== "generating") && (
               <Form method="post">
                 <input type="hidden" name="intent" value="altDiscard" />
-                {data.suggestions.filter((g) => g.status !== "generating").map((g) => (
-                  <input key={g.id} type="hidden" name="sid" value={g.id} />
-                ))}
-                <s-button type="submit" variant="tertiary">Discard all suggestions</s-button>
+                {data.suggestions
+                  .filter((g) => g.status !== "generating")
+                  .map((g) => (
+                    <input key={g.id} type="hidden" name="sid" value={g.id} />
+                  ))}
+                <s-button type="submit" variant="tertiary">
+                  Discard all suggestions
+                </s-button>
               </Form>
             )}
           </s-stack>
@@ -411,7 +453,11 @@ export default function SpeedReport() {
           <s-stack direction="inline" gap="base">
             <Form method="post">
               <input type="hidden" name="intent" value="audit" />
-              <s-button type="submit" variant={data.audit ? "secondary" : "primary"} {...(pending === "audit" || auditRunning ? { loading: true } : {})}>
+              <s-button
+                type="submit"
+                variant={data.audit ? "secondary" : "primary"}
+                {...(pending === "audit" || auditRunning ? { loading: true } : {})}
+              >
                 {data.audit ? "Scan again" : "Scan my store"}
               </s-button>
             </Form>
@@ -435,7 +481,11 @@ export default function SpeedReport() {
                 {altRows.slice(0, 250).map((r) => (
                   <input key={r.mediaId} type="hidden" name="mediaId" value={r.mediaId} />
                 ))}
-                <s-button type="submit" variant="secondary" {...(pending === "aiAlt" || altRunning ? { loading: true } : {})}>
+                <s-button
+                  type="submit"
+                  variant="secondary"
+                  {...(pending === "aiAlt" || altRunning ? { loading: true } : {})}
+                >
                   {altLabel}: {Math.min(altRows.length, data.aiKeySource === "none" ? 250 : AI_ALT_BATCH)} image(s)
                 </s-button>
               </Form>
@@ -443,29 +493,37 @@ export default function SpeedReport() {
           </s-stack>
 
           <s-paragraph>
-            Fixing does two things. Missing alt text and messy filenames are fixed right away for free, using the templates in
-            {" "}<s-link href="/app/settings">Settings</s-link>. Images that are oversized or not WebP are converted to WebP in the
+            Fixing does two things. Missing alt text and messy filenames are fixed right away for free, using the templates in{" "}
+            <s-link href="/app/settings">Settings</s-link>. Images that are oversized or not WebP are converted to WebP in the
             background (1 credit per image, original backed up). Fixed rows disappear from the list. You have{" "}
             {data.credits.toLocaleString("en-US")} credits.
           </s-paragraph>
           {data.credits < 1 && (
             <s-banner tone="warning" heading="Out of credits">
               <s-paragraph>WebP conversion is paused until you add credits. Alt text and filename fixes still work (free).</s-paragraph>
-              <s-button slot="secondary-actions" href="/app/plans">See plans</s-button>
+              <s-button slot="secondary-actions" href="/app/plans">
+                See plans
+              </s-button>
             </s-banner>
           )}
 
           {!data.audit && <s-paragraph>No scan yet. Click Scan my store to check every product image.</s-paragraph>}
-          {auditRunning && <s-banner tone="info"><s-paragraph>Scanning your product images...</s-paragraph></s-banner>}
+          {auditRunning && (
+            <s-banner tone="info">
+              <s-paragraph>Scanning your product images...</s-paragraph>
+            </s-banner>
+          )}
           {data.audit?.status === "failed" && (
-            <s-banner tone="critical" heading="Scan failed"><s-paragraph>{data.audit.error}</s-paragraph></s-banner>
+            <s-banner tone="critical" heading="Scan failed">
+              <s-paragraph>{data.audit.error}</s-paragraph>
+            </s-banner>
           )}
 
           {data.audit?.status === "completed" && (
             <>
               <s-text color="subdued">
-                Last scan {day(data.audit.createdAt)}: {data.audit.imageCount} images on {data.audit.productCount} products,
-                {" "}{formatBytes(data.audit.totalBytes)} total.
+                Last scan {day(data.audit.createdAt)}: {data.audit.imageCount} images on {data.audit.productCount} products,{" "}
+                {formatBytes(data.audit.totalBytes)} total.
               </s-text>
               <s-grid gridTemplateColumns="repeat(auto-fit, minmax(150px, 1fr))" gap="base">
                 {(["oversized", "not-webp", "missing-alt", "weak-alt", "messy-filename"] as Issue[]).map((k) => (
@@ -475,10 +533,16 @@ export default function SpeedReport() {
                   </s-box>
                 ))}
               </s-grid>
-              <s-select label="Show" value={filter} onChange={(e) => setFilter((e.currentTarget as unknown as { value: string }).value as "all" | Issue)}>
+              <s-select
+                label="Show"
+                value={filter}
+                onChange={(e) => setFilter((e.currentTarget as unknown as { value: string }).value as "all" | Issue)}
+              >
                 <s-option value="all">All flagged images ({data.audit.rows.length})</s-option>
                 {(Object.keys(ISSUE_LABEL) as Issue[]).map((k) => (
-                  <s-option key={k} value={k}>{ISSUE_LABEL[k]} ({s[k] ?? 0})</s-option>
+                  <s-option key={k} value={k}>
+                    {ISSUE_LABEL[k]} ({s[k] ?? 0})
+                  </s-option>
                 ))}
               </s-select>
               {rows.length === 0 ? (
@@ -497,33 +561,64 @@ export default function SpeedReport() {
                       <s-table-row key={r.mediaId}>
                         <s-table-cell>
                           <s-stack direction="inline" gap="small-200">
-                            <s-thumbnail src={`${r.url}${r.url.includes("?") ? "&" : "?"}width=80`} alt={r.filename} size="small" />
+                            <s-thumbnail
+                              src={`${r.url}${r.url.includes("?") ? "&" : "?"}width=80`}
+                              alt={r.filename}
+                              size="small"
+                            />
                             <s-text>{r.filename}</s-text>
                           </s-stack>
                         </s-table-cell>
                         <s-table-cell>{r.productTitle}</s-table-cell>
-                        <s-table-cell>{formatBytes(r.bytes)}{r.width ? ` · ${r.width}px` : ""}</s-table-cell>
+                        <s-table-cell>
+                          {formatBytes(r.bytes)}
+                          {r.width ? ` · ${r.width}px` : ""}
+                        </s-table-cell>
                         <s-table-cell>
                           <s-stack direction="inline" gap="small-200">
-                            {r.issues.map((i) => <s-badge key={i} tone={i === "oversized" ? "critical" : "warning"}>{ISSUE_LABEL[i]}</s-badge>)}
+                            {r.issues.map((i) => (
+                              <s-badge key={i} tone={i === "oversized" ? "critical" : "warning"}>
+                                {ISSUE_LABEL[i]}
+                              </s-badge>
+                            ))}
                           </s-stack>
                         </s-table-cell>
                         <s-table-cell>
                           <Form method="post">
                             <input type="hidden" name="intent" value="fix" />
                             <input type="hidden" name="productId" value={r.productId} />
-                            <s-button type="submit" variant="tertiary" {...(pending === "fix" && nav.formData?.getAll("productId").length === 1 && nav.formData?.get("productId") === r.productId ? { loading: true } : {})}>Fix product</s-button>
+                            <s-button
+                              type="submit"
+                              variant="tertiary"
+                              {...(pending === "fix" &&
+                              nav.formData?.getAll("productId").length === 1 &&
+                              nav.formData?.get("productId") === r.productId
+                                ? { loading: true }
+                                : {})}
+                            >
+                              Fix product
+                            </s-button>
                           </Form>
                           {(r.issues.includes("missing-alt") || r.issues.includes("weak-alt")) && (
                             <Form method="post">
                               <input type="hidden" name="intent" value="aiAlt" />
                               <input type="hidden" name="productId" value={r.productId} />
                               <input type="hidden" name="mediaId" value={r.mediaId} />
-                              <s-button type="submit" variant="tertiary">{data.aiKeySource === "none" ? "Suggest alt" : "AI alt text"}</s-button>
+                              <s-button type="submit" variant="tertiary">
+                                {data.aiKeySource === "none" ? "Suggest alt" : "AI alt text"}
+                              </s-button>
                             </Form>
                           )}
                           {outcomeBy.get(r.productId) && (
-                            <s-badge tone={outcomeBy.get(r.productId)!.tone === "success" ? "success" : outcomeBy.get(r.productId)!.tone === "info" ? "info" : "critical"}>
+                            <s-badge
+                              tone={
+                                outcomeBy.get(r.productId)!.tone === "success"
+                                  ? "success"
+                                  : outcomeBy.get(r.productId)!.tone === "info"
+                                    ? "info"
+                                    : "critical"
+                              }
+                            >
                               {outcomeBy.get(r.productId)!.message}
                             </s-badge>
                           )}
@@ -533,8 +628,14 @@ export default function SpeedReport() {
                   </s-table-body>
                 </s-table>
               )}
-              {rows.length > shown.length && <s-text color="subdued">Showing the first {shown.length} of {rows.length}.</s-text>}
-              {data.audit.rows.length >= AUDIT_ROW_CAP && <s-text color="subdued">Only the first {AUDIT_ROW_CAP} flagged images are stored per scan.</s-text>}
+              {rows.length > shown.length && (
+                <s-text color="subdued">
+                  Showing the first {shown.length} of {rows.length}.
+                </s-text>
+              )}
+              {data.audit.rows.length >= AUDIT_ROW_CAP && (
+                <s-text color="subdued">Only the first {AUDIT_ROW_CAP} flagged images are stored per scan.</s-text>
+              )}
             </>
           )}
         </s-stack>
