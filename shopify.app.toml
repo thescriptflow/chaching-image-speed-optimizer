@@ -2,14 +2,16 @@
 # Deploy with: npx shopify app deploy
 name = "ChaChing Image Optimizer"
 client_id = "f9d4e1e38f6d41502fd4a0bdce276ac7"
-application_url = "https://chaching-image-speed-optimizer-production.up.railway.app/app"
+application_url = "https://chaching-image-speed-optimizer-production.up.railway.app"
 embedded = true
 
 [build]
 automatically_update_urls_on_dev = true
 
+[network_access]
+allowed_sources = []
+
 [access_scopes]
-# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "read_products,write_products,read_files,write_files"
 
 [auth]
@@ -22,34 +24,27 @@ redirect_urls = [
 [webhooks]
 api_version = "2026-10"
 
-  # Handled by: /app/routes/webhooks.app.uninstalled.tsx
   [[webhooks.subscriptions]]
   uri = "/webhooks/app/uninstalled"
   topics = ["app/uninstalled"]
 
-  # Handled by: /app/routes/webhooks.app.scopes_update.tsx
   [[webhooks.subscriptions]]
-  topics = [ "app/scopes_update" ]
+  topics = ["app/scopes_update"]
   uri = "/webhooks/app/scopes_update"
 
-  # Handled by: /app/routes/webhooks.products.tsx (auto-optimize new images)
+  # Only trigger on products/create to prevent infinite update loops
   [[webhooks.subscriptions]]
-  topics = [ "products/create", "products/update" ]
+  topics = ["products/create"]
   uri = "/webhooks/products"
 
-  # Mandatory compliance topics for public apps
-  # See: https://shopify.dev/docs/apps/build/privacy-law-compliance
-  # Handled by: /app/routes/webhooks.customers.data_request.tsx
   [[webhooks.subscriptions]]
   uri = "/webhooks/customers/data_request"
   compliance_topics = ["customers/data_request"]
 
-  # Handled by: /app/routes/webhooks.customers.redact.tsx
   [[webhooks.subscriptions]]
   uri = "/webhooks/customers/redact"
   compliance_topics = ["customers/redact"]
 
-  # Handled by: /app/routes/webhooks.shop.redact.tsx
   [[webhooks.subscriptions]]
   uri = "/webhooks/shop/redact"
   compliance_topics = ["shop/redact"]
